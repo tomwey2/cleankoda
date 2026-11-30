@@ -134,6 +134,7 @@ ALLOWED_COMMANDS: dict[AgentActivity, set[str]] = {
         # Workflow-Start
         "/plan",
         "/execute",
+        "/resume",
     },
     AgentActivity.REVIEWING_PLAN: {
         *GLOBAL_COMMANDS,

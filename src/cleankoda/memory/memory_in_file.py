@@ -199,6 +199,21 @@ class MemoryInFile(Memory):
             self._file.parent.mkdir(parents=True, exist_ok=True)
         self._save_memory()
 
+    def get_conversations_dir(self, archive_dir: Path | str | None = None) -> Path:
+        """Return the directory used for archived conversation JSON files."""
+        if archive_dir is not None:
+            return Path(archive_dir)
+        return self._file.parent / "conversations" if self._file else Path(".agents/conversations")
+
+    def list_archived_conversations(self, archive_dir: Path | str | None = None) -> list[Path]:
+        """List archived conversation JSON files sorted newest-first."""
+        target_dir = self.get_conversations_dir(archive_dir)
+        if not target_dir.is_dir():
+            return []
+        files = [p for p in target_dir.glob("*.json") if p.is_file()]
+        files.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+        return files
+
     def archive(self, archive_dir: Path | str | None = None) -> Path | None:
         """Archive the current conversation to a dated JSON file before clearing.
 
@@ -213,11 +228,7 @@ class MemoryInFile(Memory):
         if not has_conversation:
             return None
 
-        target_dir = (
-            Path(archive_dir)
-            if archive_dir is not None
-            else (self._file.parent / "conversations" if self._file else Path(".agents/conversations"))
-        )
+        target_dir = self.get_conversations_dir(archive_dir)
         target_dir.mkdir(parents=True, exist_ok=True)
 
         date_prefix = datetime.now().strftime("%Y%m%d")
@@ -233,6 +244,37 @@ class MemoryInFile(Memory):
         formatted_json = json.dumps(data, indent=2, ensure_ascii=False, default=str)
         candidate.write_text(formatted_json + "\n", encoding="utf-8")
         return candidate
+
+    def resume_from_file(
+        self,
+        archive_path: Path | str,
+        archive_current: bool = True,
+        archive_dir: Path | str | None = None,
+    ) -> tuple[bool, Path | None]:
+        """Load an archived conversation into active memory and persist it to memory.json.
+
+        Optionally archives the current active conversation first (if it contains
+        non-system messages). Returns `(success, archived_current_path)`.
+        """
+        target_file = Path(archive_path)
+        if not target_file.is_file():
+            return False, None
+
+        try:
+            loaded_data = json.loads(target_file.read_text(encoding="utf-8"))
+        except Exception:
+            return False, None
+
+        if not isinstance(loaded_data, list) or len(loaded_data) == 0:
+            return False, None
+
+        archived_current: Path | None = None
+        if archive_current:
+            archived_current = self.archive(archive_dir=archive_dir)
+
+        self._messages = loaded_data
+        self._save_memory()
+        return True, archived_current
 
     def _save_memory(self) -> None:
         """Writes all stored messages to the log file as a formatted JSON array."""
