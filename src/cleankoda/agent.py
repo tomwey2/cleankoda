@@ -11,6 +11,7 @@ from typing import Any, AsyncGenerator
 
 from litellm import stream_chunk_builder
 
+from cleankoda.config import config
 from cleankoda.llm import LLMService
 from cleankoda.memory import Memory
 from cleankoda.prompts import SYSTEM_PROMPT
@@ -101,10 +102,11 @@ class Agent:
 
                 iteration += 1
                 chunks: list[Any] = []
+                request_messages = self.llm_service.sanitize_messages(self.memory.get_messages())
 
                 schemas = self.tool_registry.get_schemas()
                 async for chunk in self.llm_service.stream_completion(
-                    messages=self.memory.get_messages(),
+                    messages=request_messages,
                     tools=schemas,
                     cancel_event=cancel_event,
                     chunks_out=chunks,
@@ -117,9 +119,24 @@ class Agent:
                 if not chunks:
                     break
 
-                # Reconstruct response message to inspect tool calls
-                stream_response_obj = stream_chunk_builder(chunks)
-                response_msg = stream_response_obj.choices[0].message
+                # Reconstruct response message and usage metadata
+                stream_response_obj = stream_chunk_builder(chunks, messages=request_messages)
+                if stream_response_obj is None:
+                    break
+
+                usage_record = self.llm_service.extract_usage_and_cost(
+                    stream_response_obj,
+                    model=config.litellm_model_identifier,
+                )
+                usage_dict = usage_record.to_dict() if usage_record is not None else None
+
+                choices = getattr(stream_response_obj, "choices", None)
+                if not choices:
+                    break
+
+                response_msg = getattr(choices[0], "message", None)
+                if response_msg is None:
+                    break
 
                 tool_calls = getattr(response_msg, "tool_calls", None)
                 if not tool_calls:
@@ -129,7 +146,7 @@ class Agent:
                         last_msg = self.memory.messages[-1] if self.memory.messages else None
                         last_role = last_msg.get("role") if isinstance(last_msg, dict) else getattr(last_msg, "role", None)
                         if last_role != "assistant":
-                            self.memory.add_assistant(content_text)
+                            self.memory.add_assistant(content_text, usage=usage_dict)
                     break
 
                 # Save assistant message with tool calls as a clean dictionary in memory
@@ -144,6 +161,8 @@ class Agent:
 
                 if isinstance(response_msg_dict, dict):
                     response_msg_dict["role"] = "assistant"
+                    if usage_dict is not None:
+                        response_msg_dict["usage"] = usage_dict
 
                 self.memory.add_message(response_msg_dict)
 

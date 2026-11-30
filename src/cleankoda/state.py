@@ -120,7 +120,7 @@ def clear_status(source: str) -> None:
         _session_state.notify()
 
 
-GLOBAL_COMMANDS = {"/help", "/exit", "/quit", "/clear"}
+GLOBAL_COMMANDS = {"/help", "/exit", "/quit", "/clear", "/cost"}
 
 ALLOWED_COMMANDS: dict[AgentActivity, set[str]] = {
     AgentActivity.IDLE: {

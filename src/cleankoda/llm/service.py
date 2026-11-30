@@ -1,8 +1,9 @@
 import asyncio
-from typing import Any, AsyncGenerator
+import json
+from collections.abc import AsyncGenerator
+from typing import Any
 
 import litellm
-from litellm import stream_chunk_builder
 from litellm.exceptions import (
     APIConnectionError,
     APIError,
@@ -12,9 +13,18 @@ from litellm.exceptions import (
 )
 
 from cleankoda.config import config
+from cleankoda.llm.config import get_provider_config
+from cleankoda.memory import UsageRecord
 from cleankoda.state import clear_status, set_status
 
 litellm.suppress_debug_info = True
+
+
+def _get_field(obj: Any, key: str, default: Any = None) -> Any:
+    """Safely read an attribute or dictionary key from an object."""
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
 
 
 class LLMService:
@@ -40,8 +50,6 @@ class LLMService:
 
     def format_tool_call_display(self, func_name: str, func_args: Any) -> str:
         """Format function name and primary parameter for display."""
-        import json
-
         args_dict = {}
         if isinstance(func_args, str):
             try:
@@ -117,6 +125,78 @@ class LLMService:
 
         return output_messages, True
 
+    @staticmethod
+    def sanitize_messages(messages: list[dict[str, Any] | Any]) -> list[dict[str, Any] | Any]:
+        """Strip local-only metadata fields (such as 'usage') before sending messages to an LLM provider."""
+        sanitized: list[dict[str, Any] | Any] = []
+        for msg in messages:
+            if isinstance(msg, dict) and "usage" in msg:
+                sanitized.append({k: v for k, v in msg.items() if k != "usage"})
+            else:
+                sanitized.append(msg)
+        return sanitized
+
+    def extract_usage_and_cost(
+        self,
+        response: Any,
+        model: str | None = None,
+    ) -> UsageRecord | None:
+        """Extract token usage and USD cost from a LiteLLM completion response."""
+        usage = _get_field(response, "usage", None)
+        if usage is None:
+            return None
+
+        prompt_tokens = int(_get_field(usage, "prompt_tokens", 0) or 0)
+        completion_tokens = int(_get_field(usage, "completion_tokens", 0) or 0)
+        raw_total = _get_field(usage, "total_tokens", None)
+        total_tokens = (
+            int(raw_total) if raw_total is not None else prompt_tokens + completion_tokens
+        )
+
+        prompt_details = _get_field(usage, "prompt_tokens_details", None)
+        raw_cached = (
+            _get_field(prompt_details, "cached_tokens", None)
+            if prompt_details is not None
+            else None
+        )
+        if raw_cached is None:
+            raw_cached = _get_field(usage, "cache_read_input_tokens", None)
+        cached_tokens = int(raw_cached or 0)
+
+        response_model = _get_field(response, "model", None)
+        model_name = model or (str(response_model) if response_model else config.litellm_model_identifier)
+
+        cost_usd: float | None = None
+        hidden_params = _get_field(response, "_hidden_params", None)
+        if isinstance(hidden_params, dict):
+            hidden_cost = hidden_params.get("response_cost")
+            if isinstance(hidden_cost, (int, float)) and not isinstance(hidden_cost, bool):
+                cost_usd = float(hidden_cost)
+
+        if cost_usd is None:
+            cost_attempts: list[dict[str, Any]] = []
+            if model_name:
+                cost_attempts.append({"completion_response": response, "model": model_name})
+            cost_attempts.append({"completion_response": response})
+
+            for cost_kwargs in cost_attempts:
+                try:
+                    computed_cost = litellm.completion_cost(**cost_kwargs)
+                    if isinstance(computed_cost, (int, float)) and not isinstance(computed_cost, bool):
+                        cost_usd = float(computed_cost)
+                        break
+                except Exception:
+                    continue
+
+        return UsageRecord(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            cached_tokens=cached_tokens,
+            cost_usd=cost_usd,
+            model=model_name,
+        )
+
     async def stream_completion(
         self,
         messages: list[dict[str, Any]] | Any,
@@ -133,19 +213,17 @@ class LLMService:
         """
         litellm.suppress_debug_info = True
 
-        from cleankoda.llm.config import get_provider_config
-
         # --- Step 1: Provider and API configuration ---
         provider_config = get_provider_config(config.provider)
         model_identifier = config.litellm_model_identifier
         api_key = config.get_active_api_key()
 
         if hasattr(messages, "messages"):
-            msg_list = messages.messages
+            msg_list = self.sanitize_messages(messages.messages)
         elif isinstance(messages, list):
-            msg_list = messages
+            msg_list = self.sanitize_messages(messages)
         else:
-            msg_list = list(messages)
+            msg_list = self.sanitize_messages(list(messages))
 
         kwargs: dict[str, Any] = {
             "model": model_identifier,
@@ -153,6 +231,7 @@ class LLMService:
             "temperature": config.temperature,
             "max_tokens": config.max_tokens,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
 
         if provider_config and provider_config.api_base:
@@ -171,6 +250,9 @@ class LLMService:
 
         while True:
             try:
+                if attempt > 0 and chunks_out is not None:
+                    chunks_out.clear()
+
                 # Initiate streaming completion via LiteLLM (`acompletion` returns an async generator of stream chunks)
                 response = await litellm.acompletion(**kwargs)
 
@@ -179,14 +261,14 @@ class LLMService:
                     if not chunk:
                         continue
 
+                    # Store raw stream chunk (including final usage-only chunks that have empty choices)
+                    if chunks_out is not None:
+                        chunks_out.append(chunk)
+
                     # Each chunk contains a list of 'choices' (completion candidates, typically 1 candidate at index 0)
                     choices = getattr(chunk, "choices", None) or (chunk.get("choices") if isinstance(chunk, dict) else None)
                     if not choices:
                         continue
-
-                    # Store the raw stream chunk if caller (e.g. Agent.run) provided a collector list for tool-call reconstruction
-                    if chunks_out is not None:
-                        chunks_out.append(chunk)
 
                     # Extract the primary candidate (index 0)
                     first_choice = choices[0]

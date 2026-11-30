@@ -1,3 +1,5 @@
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -7,8 +9,8 @@ from prompt_toolkit.completion import Completion
 from prompt_toolkit.document import Document
 
 from cleankoda.agent import Agent
-from cleankoda.commands import registry
-from cleankoda.memory import Memory
+from cleankoda.commands import CommandContext, registry
+from cleankoda.memory import Memory, MemoryInFile
 from cleankoda.sandbox import Sandbox
 from cleankoda.state import clear_status, get_session_state, set_status
 from cleankoda.tools import Bash, ListDir, ReadFile, WriteFile
@@ -220,6 +222,54 @@ class TestTUIStatusManager(unittest.TestCase):
         clear_status("sandbox")
         clear_status("llm")
         self.assertIn("[No active Issue]", tui.status_line.text)
+
+        # Status line 1 reads tokens & cost directly from Memory
+        self.assertIn("Tokens: [0] | Cost: [$0.0000]", tui.status_line.text)
+        memory.add_assistant(
+            "Reply",
+            usage={
+                "prompt_tokens": 2307,
+                "completion_tokens": 19,
+                "total_tokens": 2326,
+                "cost_usd": 0.0042,
+                "model": "openai/gpt-4o",
+            },
+        )
+        get_session_state().notify()
+        self.assertIn("Tokens: [2,326] | Cost: [$0.0042]", tui.status_line.text)
+
+        # /clear resets memory and immediately brings status line back to 0
+        registry.dispatch("/clear", CommandContext(memory=memory, agent=agent))
+        self.assertIn("Tokens: [0] | Cost: [$0.0000]", tui.status_line.text)
+
+    def test_status_line_restores_usage_from_persisted_memory_json(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            file_path = Path(tmpdir) / "memory.json"
+            file_path.write_text(
+                json.dumps([
+                    {"role": "system", "content": "Test"},
+                    {"role": "user", "content": "Hello"},
+                    {
+                        "role": "assistant",
+                        "content": "Hi",
+                        "usage": {
+                            "prompt_tokens": 1000,
+                            "completion_tokens": 50,
+                            "total_tokens": 1050,
+                            "cached_tokens": 600,
+                            "cost_usd": 0.0025,
+                            "model": "openai/gpt-4o",
+                        },
+                    },
+                ]),
+                encoding="utf-8",
+            )
+            memory = MemoryInFile(system_prompt="Test", file=file_path)
+            sb = Sandbox(default_image_id=None, workspace=Path.cwd())
+            agent = Agent(memory=memory, tools=[], sandbox=sb)
+            tui = TUI(agent)
+
+            self.assertIn("Tokens: [1,050 (600 cached)] | Cost: [$0.0025]", tui.status_line.text)
 
 
 if __name__ == "__main__":
