@@ -12,6 +12,10 @@ def cmd_clear(args: list[str], ctx: CommandContext) -> CommandResult:
         ctx.memory.clear(keep_system=True)
         get_session_state().notify()
 
+    tui = getattr(ctx.app, "tui", None) if ctx.app else None
+    if tui is not None and hasattr(tui, "render_conversation"):
+        tui.render_conversation()
+
     if archived_path is not None:
         return CommandResult(
             output=f"Conversation archived to {archived_path}. Conversation memory cleared."

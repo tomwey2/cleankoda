@@ -131,7 +131,7 @@ class TestCmdPlan(unittest.IsolatedAsyncioTestCase):
         agent = Agent(memory=memory, tools=[], sandbox=sandbox)
 
         tui_mock = MagicMock()
-        tui_mock.history_area.text = ""
+        tui_mock.conversation_area.text = ""
         tui_mock.cancel_event = None
         app_mock = MagicMock()
         app_mock.tui = tui_mock
@@ -144,7 +144,7 @@ class TestCmdPlan(unittest.IsolatedAsyncioTestCase):
             chunks = await create_plan_with_tui(tui_mock, agent, issue, "goal")
 
         self.assertEqual(chunks, ["TUI Plan content"])
-        self.assertIn("[Planer] Generating implementation plan", tui_mock.history_area.text)
+        self.assertIn("[Planer] Generating implementation plan", tui_mock.conversation_area.text)
 
 
 if __name__ == "__main__":

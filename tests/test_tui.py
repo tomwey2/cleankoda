@@ -271,6 +271,60 @@ class TestTUIStatusManager(unittest.TestCase):
 
             self.assertIn("Tokens: [1,050 (600 cached)] | Cost: [$0.0025]", tui.status_line.text)
 
+    def test_conversation_area_renders_persisted_memory_and_clears_on_clear(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            file_path = Path(tmpdir) / ".agents" / "memory.json"
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_text(
+                json.dumps([
+                    {"role": "system", "content": "SECRET_SYSTEM_PROMPT"},
+                    {"role": "user", "content": "Inspect agent.py"},
+                    {
+                        "role": "assistant",
+                        "content": "Checking file now.",
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "read_file",
+                                    "arguments": '{"path": "src/cleankoda/agent.py"}',
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call_1",
+                        "content": "RAW_TOOL_FILE_CONTENTS_SHOULD_NOT_APPEAR",
+                    },
+                    {
+                        "role": "assistant",
+                        "content": "Everything looks clean.",
+                    },
+                ]),
+                encoding="utf-8",
+            )
+            memory = MemoryInFile(system_prompt="SECRET_SYSTEM_PROMPT", file=file_path)
+            sb = Sandbox(default_image_id=None, workspace=Path.cwd())
+            agent = Agent(memory=memory, tools=[], sandbox=sb)
+            tui = TUI(agent)
+
+            # Startup renders user prompts, assistant text, and compact tool calls
+            self.assertIn("> Inspect agent.py", tui.conversation_area.text)
+            self.assertIn("  Checking file now.", tui.conversation_area.text)
+            self.assertIn("  read_file(src/cleankoda/agent.py)", tui.conversation_area.text)
+            self.assertIn("  Everything looks clean.", tui.conversation_area.text)
+            # System prompt and raw tool output are hidden
+            self.assertNotIn("SECRET_SYSTEM_PROMPT", tui.conversation_area.text)
+            self.assertNotIn("RAW_TOOL_FILE_CONTENTS_SHOULD_NOT_APPEAR", tui.conversation_area.text)
+
+            # /clear archives memory and resets conversation_area back to the banner
+            registry.dispatch("/clear", CommandContext(memory=memory, app=tui.app, agent=agent))
+            self.assertNotIn("> Inspect agent.py", tui.conversation_area.text)
+            self.assertNotIn("Everything looks clean.", tui.conversation_area.text)
+            self.assertIn("cleankoda v", tui.conversation_area.text)
+
 
 if __name__ == "__main__":
     unittest.main()
