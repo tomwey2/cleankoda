@@ -1,10 +1,11 @@
-from cleankoda.memory.memory_in_file import MemoryInFile
-import unittest
+from datetime import datetime
+import json
 import tempfile
+import unittest
 from pathlib import Path
 
 from cleankoda.commands import CommandContext, registry
-from cleankoda.memory import Memory
+from cleankoda.memory import Memory, MemoryInFile
 
 
 class TestCommandRegistry(unittest.TestCase):
@@ -34,16 +35,32 @@ class TestCommandRegistry(unittest.TestCase):
 
     def test_cmd_clear(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            file_path = Path(tmpdir) / "memory.json"
+            agents_dir = Path(tmpdir) / ".agents"
+            file_path = agents_dir / "memory.json"
             memory = MemoryInFile(system_prompt="Test System Prompt", file=file_path)
             ctx = CommandContext(memory=memory)
 
-            memory.add_user("Hello agent")
-            self.assertEqual(len(memory.messages), 2)  # system + user
+            memory.add_user("Fix login timeout bug")
+            memory.add_assistant("Fixed it.")
+            self.assertEqual(len(memory.messages), 3)  # system + user + assistant
 
             res = registry.dispatch("/clear", ctx)
-            self.assertEqual(res.output, "Conversation memory cleared.")
+            today = datetime.now().strftime("%Y%m%d")
+            expected_archive = agents_dir / "conversations" / f"{today}_fix-login-timeout-bug.json"
+
+            self.assertTrue(expected_archive.is_file())
+            archived = json.loads(expected_archive.read_text(encoding="utf-8"))
+            self.assertEqual(len(archived), 3)
+            self.assertEqual(archived[1]["content"], "Fix login timeout bug")
+
+            self.assertIn("Conversation memory cleared.", res.output)
+            self.assertIn(expected_archive.name, res.output)
             self.assertEqual(len(memory.messages), 1)  # only system remains
+
+            # Running /clear again on empty conversation does not create a new archive
+            res_second = registry.dispatch("/clear", ctx)
+            self.assertEqual(res_second.output, "Conversation memory cleared.")
+            self.assertEqual(len(list((agents_dir / "conversations").glob("*.json"))), 1)
 
     def test_cmd_help(self):
         with tempfile.TemporaryDirectory() as tmpdir:

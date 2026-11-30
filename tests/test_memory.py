@@ -1,9 +1,10 @@
-from cleankoda.memory import MemoryInFile
+from datetime import datetime
 import json
 import tempfile
 import unittest
 from pathlib import Path
-from cleankoda.memory import Memory
+
+from cleankoda.memory import Memory, MemoryInFile, generate_conversation_slug
 
 
 class TestMemory(unittest.TestCase):
@@ -133,6 +134,74 @@ class TestMemory(unittest.TestCase):
             self.assertEqual(cleared_summary.total_tokens, 0)
             self.assertEqual(cleared_summary.cached_tokens, 0)
             self.assertEqual(cleared_summary.format_cost(), "$0.0000")
+
+    def test_generate_conversation_slug(self):
+        slug_de = generate_conversation_slug([
+            {"role": "system", "content": "System"},
+            {"role": "user", "content": "Bitte analysiere für mich, warum das LLM keine Metadaten liefert?"},
+        ])
+        self.assertLessEqual(len(slug_de), 30)
+        self.assertEqual(slug_de, "analysiere-llm-metadaten")
+
+        slug_skip_greeting = generate_conversation_slug([
+            {"role": "user", "content": "Hallo"},
+            {"role": "user", "content": "Refactor authentication middleware and add tests"},
+        ])
+        self.assertLessEqual(len(slug_skip_greeting), 30)
+        self.assertEqual(slug_skip_greeting, "refactor-authentication")
+
+        slug_fallback = generate_conversation_slug([
+            {"role": "system", "content": "System"},
+            {"role": "user", "content": "???"},
+        ])
+        self.assertEqual(slug_fallback, "conversation")
+
+        slug_long_token = generate_conversation_slug([
+            {"role": "user", "content": "a" * 50},
+        ])
+        self.assertEqual(len(slug_long_token), 30)
+
+    def test_archive_creates_directory_and_handles_collisions(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            agents_dir = Path(tmpdir) / ".agents"
+            file_path = agents_dir / "memory.json"
+            mem = MemoryInFile(system_prompt="System", file=file_path)
+
+            # No non-system messages -> nothing archived
+            self.assertIsNone(mem.archive())
+            self.assertFalse((agents_dir / "conversations").exists())
+
+            mem.add_user("Fix streaming token usage")
+            mem.add_assistant(
+                "Done.",
+                usage={
+                    "prompt_tokens": 100,
+                    "completion_tokens": 10,
+                    "total_tokens": 110,
+                    "cached_tokens": 50,
+                    "cost_usd": 0.0005,
+                    "model": "openai/gpt-4o",
+                },
+            )
+
+            today = datetime.now().strftime("%Y%m%d")
+            first_archive = mem.archive()
+            self.assertIsNotNone(first_archive)
+            assert first_archive is not None
+            self.assertEqual(first_archive.parent, agents_dir / "conversations")
+            self.assertEqual(first_archive.name, f"{today}_fix-streaming-token-usage.json")
+
+            archived_data = json.loads(first_archive.read_text(encoding="utf-8"))
+            self.assertEqual(len(archived_data), 3)
+            self.assertEqual(archived_data[-1]["usage"]["cached_tokens"], 50)
+
+            # Second archive with same content on same day must not overwrite
+            second_archive = mem.archive()
+            self.assertIsNotNone(second_archive)
+            assert second_archive is not None
+            self.assertEqual(second_archive.name, f"{today}_fix-streaming-token-usage_2.json")
+            self.assertTrue(first_archive.exists())
+            self.assertTrue(second_archive.exists())
 
 
 if __name__ == "__main__":
