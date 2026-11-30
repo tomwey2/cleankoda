@@ -1,4 +1,5 @@
 /.agents/memory.json
+/.agents/conversations
 .notes/
 
 # Byte-compiled / optimized / DLL files
