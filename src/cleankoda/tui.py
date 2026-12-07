@@ -107,7 +107,7 @@ class SlashCommandCompleter(Completer):
 
 
 class ChatLexer(Lexer):
-    """Lexer that styles Markdown formatting and Rich markup tags in history_area."""
+    """Lexer that styles Markdown formatting and Rich markup tags in conversation_area."""
 
     def lex_document(self, document):
         lines = document.lines
@@ -214,19 +214,15 @@ class TUI:
         self.is_processing = False
         self._cancel_event: asyncio.Event | None = None
 
-        self.history_area = TextArea(
-            text=BANNER
-            + "\n"
-            + f" cleankoda v{get_version()}\n"
-            #+ f" Workspace {config.workspace}\n"
-            + ("─" * 47)
-            + "\n",
+        self.conversation_area = TextArea(
+            text="",
             scrollbar=True,
             read_only=True,
             wrap_lines=True,
             focusable=True,
             lexer=ChatLexer(),
         )
+        self.render_conversation()
 
         self.input_field = TextArea(
             height=3,
@@ -246,7 +242,7 @@ class TUI:
         )
 
         self.root_container = HSplit([
-            self.history_area,
+            self.conversation_area,
             Frame(self.input_field),
             self.status_line,
         ])
@@ -280,6 +276,75 @@ class TUI:
 
         get_session_state().subscribe(self._on_state_updated)
 
+    def _format_header(self) -> str:
+        """Build the initial banner header shown at the top of conversation_area."""
+        return (
+            BANNER
+            + "\n"
+            + f" cleankoda v{get_version()}\n"
+            + ("─" * 47)
+            + "\n"
+        )
+
+    def _format_conversation_from_memory(self) -> str:
+        """Render persisted conversation turns from agent memory for display."""
+        parts: list[str] = [self._format_header()]
+
+        for msg in self.agent.memory.messages:
+            role = msg.get("role") if isinstance(msg, dict) else getattr(msg, "role", None)
+            if role in ("system", "tool", None):
+                continue
+
+            content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", None)
+
+            if role == "user":
+                if isinstance(content, str) and content.strip():
+                    formatted_user = "\n".join(f"> {line}" for line in content.splitlines())
+                    parts.append(f"\n\n{formatted_user}\n")
+                continue
+
+            if role == "assistant":
+                assistant_lines: list[str] = []
+                if isinstance(content, str) and content.strip():
+                    indented_content = "\n".join(f"  {line}" for line in content.splitlines())
+                    assistant_lines.append(indented_content)
+
+                tool_calls = (
+                    msg.get("tool_calls") if isinstance(msg, dict) else getattr(msg, "tool_calls", None)
+                )
+                if tool_calls:
+                    for tool_call in tool_calls:
+                        func = (
+                            tool_call.get("function")
+                            if isinstance(tool_call, dict)
+                            else getattr(tool_call, "function", None)
+                        )
+                        func_name = (
+                            func.get("name", "unknown")
+                            if isinstance(func, dict)
+                            else getattr(func, "name", "unknown")
+                        ) if func else "unknown"
+                        func_args = (
+                            func.get("arguments", "")
+                            if isinstance(func, dict)
+                            else getattr(func, "arguments", "")
+                        ) if func else ""
+                        display_str = self.agent.llm_service.format_tool_call_display(
+                            func_name, func_args
+                        )
+                        assistant_lines.append(f"  {display_str}")
+
+                if assistant_lines:
+                    parts.append("\n" + "\n".join(assistant_lines) + "\n")
+
+        return "".join(parts)
+
+    def render_conversation(self) -> None:
+        """Rebuild conversation_area content from agent memory and scroll to the end."""
+        rendered = self._format_conversation_from_memory()
+        self.conversation_area.text = rendered
+        self.conversation_area.buffer.cursor_position = len(rendered)
+
     def _on_state_updated(self, state: SessionState) -> None:
         self.update_status_line()
         try:
@@ -301,7 +366,17 @@ class TUI:
         sb_image = self.agent.sandbox.get_sandbox_image()
         sb_status = sb_image.name if sb_image and sb_image.id != "host" else "no Sandbox"
         state = get_session_state()
-        return f"State: [{state.activity.value}] | Model: [{config.model}] | Sandbox: [{sb_status}]"
+        usage = self.agent.memory.get_usage_summary()
+        tokens_display = (
+            f"{usage.total_tokens:,} ({usage.cached_tokens:,} cached)"
+            if usage.cached_tokens > 0
+            else f"{usage.total_tokens:,}"
+        )
+        return (
+            f"State: [{state.activity.value}] | Model: [{config.model}] | "
+            f"Sandbox: [{sb_status}] | Tokens: [{tokens_display}] | "
+            f"Cost: [{usage.format_cost()}]"
+        )
 
     def _get_status_line_2(self) -> str:
         state = get_session_state()
@@ -368,8 +443,8 @@ class TUI:
                     buff.apply_completion(completion)
                 buff.complete_state = None
 
-        # --- SCROLLING VIA TASTATUR (Fokus bleibt im Eingabefeld) ---
-        b = self.history_area.buffer
+        # --- Keyboard scrolling (keeps focus in the input field) ---
+        b = self.conversation_area.buffer
         @self.kb.add("pageup")
         def _scroll_page_up(event):
             b.cursor_up(count=15)
@@ -386,7 +461,7 @@ class TUI:
         def _scroll_ctrl_down(event):
             b.cursor_down(count=3)
 
-        # Normale Pfeiltasten (Up/Down) scrollen History, WENN das Prompt leer ist:
+        # Arrow keys (Up/Down) scroll the conversation when input is empty
         @Condition
         def is_input_empty() -> bool:
             return len(self.input_field.text) == 0
@@ -399,11 +474,9 @@ class TUI:
         def _arrow_down(event):
             b.cursor_down(count=2)
 
-        # --- SCROLLING VIA MAUSRAD & FOKUS-SCHUTZ ---
-        def history_mouse_handler(mouse_event):
-            from prompt_toolkit.mouse_events import MouseEventType
-
-            # Mausrad bewegt den History-Puffer
+        # --- Mouse wheel scrolling & focus guard ---
+        def conversation_mouse_handler(mouse_event):
+            # Scroll the conversation buffer on mouse wheel events
             if mouse_event.event_type == MouseEventType.SCROLL_UP:
                 b.cursor_up(count=4)
                 return None
@@ -411,11 +484,11 @@ class TUI:
                 b.cursor_down(count=4)
                 return None
 
-            # Jeder Mausklick in der History hält den Fokus fest im Input-Feld
+            # Keep focus in the input field on mouse clicks in conversation_area
             self.app.layout.focus(self.input_field)
             return None
 
-        self.history_area.window.content.mouse_handler = history_mouse_handler
+        self.conversation_area.window.content.mouse_handler = conversation_mouse_handler
 
 
     def _accept_handler(self, buff) -> None:
@@ -434,8 +507,8 @@ class TUI:
         try:
             await self.stream_response(user_text)
         except Exception as e:
-            self.history_area.text += f"\n\n[Error]: {e}\n"
-            self.history_area.buffer.cursor_position = len(self.history_area.text)
+            self.conversation_area.text += f"\n\n[Error]: {e}\n"
+            self.conversation_area.buffer.cursor_position = len(self.conversation_area.text)
         finally:
             self.is_processing = False
             self.showing_shortcuts = False
@@ -460,8 +533,8 @@ class TUI:
             ctx = CommandContext(memory=self.agent.memory, app=self.app, agent=self.agent)
             result = await registry.dispatch_async(user_text, ctx)
             if result.output:
-                self.history_area.text += f"\n\n[System]: {result.output}\n"
-                self.history_area.buffer.cursor_position = len(self.history_area.text)
+                self.conversation_area.text += f"\n\n[System]: {result.output}\n"
+                self.conversation_area.buffer.cursor_position = len(self.conversation_area.text)
                 self.app.invalidate()
             self.update_status_line()
             if result.should_exit:
@@ -469,8 +542,8 @@ class TUI:
             return
 
         formatted_user = "\n".join(f"> {line}" for line in user_text.splitlines()) if user_text else f"> {user_text}"
-        self.history_area.text += f"\n\n{formatted_user}\n\n  "
-        self.history_area.buffer.cursor_position = len(self.history_area.text)
+        self.conversation_area.text += f"\n\n{formatted_user}\n\n  "
+        self.conversation_area.buffer.cursor_position = len(self.conversation_area.text)
         self.app.invalidate()
 
         self.agent.memory.add_user(user_text)
@@ -490,8 +563,8 @@ class TUI:
                 cancel_event=self.cancel_event,
             ):
                 indented_chunk = chunk.replace("\n", "\n  ")
-                self.history_area.text += indented_chunk
-                self.history_area.buffer.cursor_position = len(self.history_area.text)
+                self.conversation_area.text += indented_chunk
+                self.conversation_area.buffer.cursor_position = len(self.conversation_area.text)
                 self.app.invalidate()
         finally:
             if current_act == AgentActivity.REVIEWING_PLAN:

@@ -1,3 +1,5 @@
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -7,8 +9,8 @@ from prompt_toolkit.completion import Completion
 from prompt_toolkit.document import Document
 
 from cleankoda.agent import Agent
-from cleankoda.commands import registry
-from cleankoda.memory import Memory
+from cleankoda.commands import CommandContext, registry
+from cleankoda.memory import Memory, MemoryInFile
 from cleankoda.sandbox import Sandbox
 from cleankoda.state import clear_status, get_session_state, set_status
 from cleankoda.tools import Bash, ListDir, ReadFile, WriteFile
@@ -220,6 +222,108 @@ class TestTUIStatusManager(unittest.TestCase):
         clear_status("sandbox")
         clear_status("llm")
         self.assertIn("[No active Issue]", tui.status_line.text)
+
+        # Status line 1 reads tokens & cost directly from Memory
+        self.assertIn("Tokens: [0] | Cost: [$0.0000]", tui.status_line.text)
+        memory.add_assistant(
+            "Reply",
+            usage={
+                "prompt_tokens": 2307,
+                "completion_tokens": 19,
+                "total_tokens": 2326,
+                "cost_usd": 0.0042,
+                "model": "openai/gpt-4o",
+            },
+        )
+        get_session_state().notify()
+        self.assertIn("Tokens: [2,326] | Cost: [$0.0042]", tui.status_line.text)
+
+        # /clear resets memory and immediately brings status line back to 0
+        registry.dispatch("/clear", CommandContext(memory=memory, agent=agent))
+        self.assertIn("Tokens: [0] | Cost: [$0.0000]", tui.status_line.text)
+
+    def test_status_line_restores_usage_from_persisted_memory_json(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            file_path = Path(tmpdir) / "memory.json"
+            file_path.write_text(
+                json.dumps([
+                    {"role": "system", "content": "Test"},
+                    {"role": "user", "content": "Hello"},
+                    {
+                        "role": "assistant",
+                        "content": "Hi",
+                        "usage": {
+                            "prompt_tokens": 1000,
+                            "completion_tokens": 50,
+                            "total_tokens": 1050,
+                            "cached_tokens": 600,
+                            "cost_usd": 0.0025,
+                            "model": "openai/gpt-4o",
+                        },
+                    },
+                ]),
+                encoding="utf-8",
+            )
+            memory = MemoryInFile(system_prompt="Test", file=file_path)
+            sb = Sandbox(default_image_id=None, workspace=Path.cwd())
+            agent = Agent(memory=memory, tools=[], sandbox=sb)
+            tui = TUI(agent)
+
+            self.assertIn("Tokens: [1,050 (600 cached)] | Cost: [$0.0025]", tui.status_line.text)
+
+    def test_conversation_area_renders_persisted_memory_and_clears_on_clear(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            file_path = Path(tmpdir) / ".agents" / "memory.json"
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_text(
+                json.dumps([
+                    {"role": "system", "content": "SECRET_SYSTEM_PROMPT"},
+                    {"role": "user", "content": "Inspect agent.py"},
+                    {
+                        "role": "assistant",
+                        "content": "Checking file now.",
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "read_file",
+                                    "arguments": '{"path": "src/cleankoda/agent.py"}',
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call_1",
+                        "content": "RAW_TOOL_FILE_CONTENTS_SHOULD_NOT_APPEAR",
+                    },
+                    {
+                        "role": "assistant",
+                        "content": "Everything looks clean.",
+                    },
+                ]),
+                encoding="utf-8",
+            )
+            memory = MemoryInFile(system_prompt="SECRET_SYSTEM_PROMPT", file=file_path)
+            sb = Sandbox(default_image_id=None, workspace=Path.cwd())
+            agent = Agent(memory=memory, tools=[], sandbox=sb)
+            tui = TUI(agent)
+
+            # Startup renders user prompts, assistant text, and compact tool calls
+            self.assertIn("> Inspect agent.py", tui.conversation_area.text)
+            self.assertIn("  Checking file now.", tui.conversation_area.text)
+            self.assertIn("  read_file(src/cleankoda/agent.py)", tui.conversation_area.text)
+            self.assertIn("  Everything looks clean.", tui.conversation_area.text)
+            # System prompt and raw tool output are hidden
+            self.assertNotIn("SECRET_SYSTEM_PROMPT", tui.conversation_area.text)
+            self.assertNotIn("RAW_TOOL_FILE_CONTENTS_SHOULD_NOT_APPEAR", tui.conversation_area.text)
+
+            # /clear archives memory and resets conversation_area back to the banner
+            registry.dispatch("/clear", CommandContext(memory=memory, app=tui.app, agent=agent))
+            self.assertNotIn("> Inspect agent.py", tui.conversation_area.text)
+            self.assertNotIn("Everything looks clean.", tui.conversation_area.text)
+            self.assertIn("cleankoda v", tui.conversation_area.text)
 
 
 if __name__ == "__main__":

@@ -123,8 +123,8 @@ async def cmd_execute(args: list[str], ctx: CommandContext) -> CommandResult:
             if next_task is None:
                 done_msg = "\n  ✓ All tasks in implementation plan have been completed!\n"
                 if tui:
-                    tui.history_area.text += done_msg
-                    tui.history_area.buffer.cursor_position = len(tui.history_area.text)
+                    tui.conversation_area.text += done_msg
+                    tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
                     if app:
                         app.invalidate()
                 clear_status("action_hint")
@@ -149,8 +149,8 @@ async def cmd_execute(args: list[str], ctx: CommandContext) -> CommandResult:
                 )
 
                 if tui:
-                    tui.history_area.text += review_msg
-                    tui.history_area.buffer.cursor_position = len(tui.history_area.text)
+                    tui.conversation_area.text += review_msg
+                    tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
                     if app:
                         app.invalidate()
 
@@ -170,8 +170,8 @@ async def cmd_execute(args: list[str], ctx: CommandContext) -> CommandResult:
             task_header = f"▶ [{next_task.index + 1}/{total_tasks}] Executing: {next_task.description}"
 
             if tui:
-                tui.history_area.text += f"\n\n  {task_header}\n"
-                tui.history_area.buffer.cursor_position = len(tui.history_area.text)
+                tui.conversation_area.text += f"\n\n  {task_header}\n"
+                tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
                 if app:
                     app.invalidate()
 
@@ -188,11 +188,11 @@ async def cmd_execute(args: list[str], ctx: CommandContext) -> CommandResult:
                     if tui:
                         if is_tool_call_display(chunk, ctx.agent.tool_registry):
                             tool_line = f"  ⚙ [Tool] {chunk.strip()}\n"
-                            tui.history_area.text += tool_line
+                            tui.conversation_area.text += tool_line
                         else:
                             indented_chunk = chunk.replace("\n", "\n  ")
-                            tui.history_area.text += indented_chunk
-                        tui.history_area.buffer.cursor_position = len(tui.history_area.text)
+                            tui.conversation_area.text += indented_chunk
+                        tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
                         if app:
                             app.invalidate()
 
@@ -203,8 +203,8 @@ async def cmd_execute(args: list[str], ctx: CommandContext) -> CommandResult:
                 f"\n  ✓ Task completed & marked done in plan: {next_task.description}\n"
             )
             if tui:
-                tui.history_area.text += completed_msg
-                tui.history_area.buffer.cursor_position = len(tui.history_area.text)
+                tui.conversation_area.text += completed_msg
+                tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
                 if app:
                     app.invalidate()
 
@@ -214,8 +214,8 @@ async def cmd_execute(args: list[str], ctx: CommandContext) -> CommandResult:
             if not remaining_task:
                 finish_msg = "\n  ✓ All tasks in implementation plan have been completed!\n"
                 if tui:
-                    tui.history_area.text += finish_msg
-                    tui.history_area.buffer.cursor_position = len(tui.history_area.text)
+                    tui.conversation_area.text += finish_msg
+                    tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
                     if app:
                         app.invalidate()
                 clear_status("action_hint")
@@ -235,8 +235,8 @@ async def cmd_execute(args: list[str], ctx: CommandContext) -> CommandResult:
                     "    Run '/execute' or '/execute all' to continue.\n"
                 )
                 if tui:
-                    tui.history_area.text += info_msg
-                    tui.history_area.buffer.cursor_position = len(tui.history_area.text)
+                    tui.conversation_area.text += info_msg
+                    tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
                     if app:
                         app.invalidate()
                 return CommandResult(

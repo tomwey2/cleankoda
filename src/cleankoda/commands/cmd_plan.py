@@ -69,8 +69,8 @@ async def create_plan_with_tui(
       f"> /plan {goal_arg}\n\n  [Planer] Generating implementation plan for"
       f" {target_desc}...\n"
   )
-  tui.history_area.text += f"\n\n{user_msg}"
-  tui.history_area.buffer.cursor_position = len(tui.history_area.text)
+  tui.conversation_area.text += f"\n\n{user_msg}"
+  tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
   if app:
     app.invalidate()
 
@@ -82,8 +82,8 @@ async def create_plan_with_tui(
       current_turn_chunks.clear()
 
       tool_line = f"  ⚙ [Tool] {chunk.strip()}\n"
-      tui.history_area.text += tool_line
-      tui.history_area.buffer.cursor_position = len(tui.history_area.text)
+      tui.conversation_area.text += tool_line
+      tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
       if app:
         app.invalidate()
     else:
@@ -185,8 +185,8 @@ async def cmd_plan(args: list[str], ctx: CommandContext) -> CommandResult:
               f"    → {rel_path}\n"
           )
           if tui:
-            tui.history_area.text += success_msg
-            tui.history_area.buffer.cursor_position = len(tui.history_area.text)
+            tui.conversation_area.text += success_msg
+            tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
             app.invalidate()
           else:
             return CommandResult(output=f"{full_plan}\n\nSaved to {rel_path}")
@@ -197,8 +197,8 @@ async def cmd_plan(args: list[str], ctx: CommandContext) -> CommandResult:
               "\n  ✗ Error: Agent completed work but returned an empty plan."
           )
           if tui:
-            tui.history_area.text += err_msg
-            tui.history_area.buffer.cursor_position = len(tui.history_area.text)
+            tui.conversation_area.text += err_msg
+            tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
             app.invalidate()
           return CommandResult(output=err_msg)
 
