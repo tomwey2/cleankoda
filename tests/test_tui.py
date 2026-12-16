@@ -111,9 +111,9 @@ class TestTUIEscapeKeybinding(unittest.TestCase):
         memory = Memory(system_prompt="Test")
         sb = Sandbox(default_image_id=None, workspace=Path.cwd())
         tools = [
-            ListDir(workspace=Path.cwd()),
-            ReadFile(workspace=Path.cwd()),
-            WriteFile(workspace=Path.cwd()),
+            ListDir(sandbox=sb),
+            ReadFile(sandbox=sb),
+            WriteFile(sandbox=sb),
             Bash(sandbox=sb),
         ]
         agent = Agent(memory=memory, tools=tools, sandbox=sb)
@@ -129,9 +129,9 @@ class TestTUIEscapeKeybinding(unittest.TestCase):
         memory = Memory(system_prompt="Test")
         sb = Sandbox(default_image_id=None, workspace=Path.cwd())
         tools = [
-            ListDir(workspace=Path.cwd()),
-            ReadFile(workspace=Path.cwd()),
-            WriteFile(workspace=Path.cwd()),
+            ListDir(sandbox=sb),
+            ReadFile(sandbox=sb),
+            WriteFile(sandbox=sb),
             Bash(sandbox=sb),
         ]
         agent = Agent(memory=memory, tools=tools, sandbox=sb)
@@ -158,9 +158,9 @@ class TestTUIEnterCompletionKeybinding(unittest.TestCase):
         memory = Memory(system_prompt="Test")
         sb = Sandbox(default_image_id=None, workspace=Path.cwd())
         tools = [
-            ListDir(workspace=Path.cwd()),
-            ReadFile(workspace=Path.cwd()),
-            WriteFile(workspace=Path.cwd()),
+            ListDir(sandbox=sb),
+            ReadFile(sandbox=sb),
+            WriteFile(sandbox=sb),
             Bash(sandbox=sb),
         ]
         agent = Agent(memory=memory, tools=tools, sandbox=sb)
@@ -193,9 +193,9 @@ class TestTUIStatusManager(unittest.TestCase):
         memory = Memory(system_prompt="Test")
         sb = Sandbox(default_image_id=None, workspace=Path.cwd())
         tools = [
-            ListDir(workspace=Path.cwd()),
-            ReadFile(workspace=Path.cwd()),
-            WriteFile(workspace=Path.cwd()),
+            ListDir(sandbox=sb),
+            ReadFile(sandbox=sb),
+            WriteFile(sandbox=sb),
             Bash(sandbox=sb),
         ]
         agent = Agent(memory=memory, tools=tools, sandbox=sb)

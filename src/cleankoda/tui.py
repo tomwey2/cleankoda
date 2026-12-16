@@ -78,7 +78,14 @@ class SlashCommandCompleter(Completer):
                     text="off",
                     start_position=-len(word),
                     display="off",
-                    display_meta="Sandbox deaktivieren (HostRunner)",
+                    display_meta="Disable container sandbox (PROCESS_DEV_ONLY)",
+                )
+            if "inspect".startswith(word_lower):
+                yield Completion(
+                    text="inspect",
+                    start_position=-len(word),
+                    display="inspect",
+                    display_meta="Inspect sandbox isolation boundaries via sys.inspect",
                 )
             return
 

@@ -21,9 +21,9 @@ class TestMainDualMode(unittest.TestCase):
             mem = MemoryInFile(system_prompt="Test", file=ws_path / "mem.json")
             sb = Sandbox(default_image_id=None, workspace=ws_path)
             tools = [
-                ListDir(workspace=ws_path),
-                ReadFile(workspace=ws_path),
-                WriteFile(workspace=ws_path),
+                ListDir(sandbox=sb),
+                ReadFile(sandbox=sb),
+                WriteFile(sandbox=sb),
                 Bash(sandbox=sb),
             ]
             agent = Agent(
@@ -50,9 +50,9 @@ class TestMainDualMode(unittest.TestCase):
             mem = MemoryInFile(system_prompt="Test", file=ws_path / "mem.json")
             sb = Sandbox(default_image_id=None, workspace=ws_path)
             tools = [
-                ListDir(workspace=ws_path),
-                ReadFile(workspace=ws_path),
-                WriteFile(workspace=ws_path),
+                ListDir(sandbox=sb),
+                ReadFile(sandbox=sb),
+                WriteFile(sandbox=sb),
                 Bash(sandbox=sb),
             ]
             agent = Agent(
@@ -111,9 +111,9 @@ class TestMainDualMode(unittest.TestCase):
             mem = MemoryInFile(system_prompt="Test", file=ws_path / "mem.json")
             sb = Sandbox(default_image_id=None, workspace=ws_path)
             tools = [
-                ListDir(workspace=ws_path),
-                ReadFile(workspace=ws_path),
-                WriteFile(workspace=ws_path),
+                ListDir(sandbox=sb),
+                ReadFile(sandbox=sb),
+                WriteFile(sandbox=sb),
                 Bash(sandbox=sb),
             ]
             agent = Agent(memory=mem, tools=tools, sandbox=sb)

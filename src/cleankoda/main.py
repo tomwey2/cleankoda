@@ -6,6 +6,7 @@ from pathlib import Path
 from cleankoda.agent import Agent
 from cleankoda.commands import CommandContext, registry
 from cleankoda.config import config
+from cleankoda.control_plane import AuditLog, ControlPlaneStorage
 from cleankoda.memory import MemoryInFile
 from cleankoda.sandbox import Sandbox
 from cleankoda.sandbox.config import DEFAULT_IMAGE
@@ -110,22 +111,26 @@ def main(argv: list[str] | None = None) -> None:
     else:
         set_workspace(Path.cwd())
 
+    storage = ControlPlaneStorage.for_workspace(config.workspace)
+
     sandbox = Sandbox(
         workspace=config.workspace,
         default_image_id=config.sandbox if config.sandbox else DEFAULT_IMAGE,
+        audit_log=AuditLog(log_file=storage.audit_log_file),
     )
 
-    memory = MemoryInFile(file=".agents/memory.json", system_prompt=SYSTEM_PROMPT)
+    memory = MemoryInFile(file=storage.memory_file, system_prompt=SYSTEM_PROMPT)
 
     agent = Agent(
         memory=memory,
         tools=[
-            Glob(workspace=config.workspace),
-            ReadFile(workspace=config.workspace),
-            WriteFile(workspace=config.workspace),
-            Bash(sandbox),
-            ListDir(workspace=config.workspace)],
-        sandbox=sandbox
+            Glob(sandbox=sandbox),
+            ReadFile(sandbox=sandbox),
+            WriteFile(sandbox=sandbox),
+            Bash(sandbox=sandbox),
+            ListDir(sandbox=sandbox),
+        ],
+        sandbox=sandbox,
     )
 
     if args.headless or final_prompt is not None:

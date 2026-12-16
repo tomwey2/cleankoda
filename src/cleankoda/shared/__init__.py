@@ -23,6 +23,8 @@ from cleankoda.shared.limits import (
     SANDBOX_WORKSPACE_DIR,
 )
 from cleankoda.shared.models import (
+    AuditDecision,
+    AuditEntry,
     IsolationLevel,
     NetworkPolicy,
     SandboxHandle,
@@ -32,6 +34,8 @@ from cleankoda.shared.models import (
 from cleankoda.shared.protocol import RpcMethod, RpcRequest, RpcResponse
 
 __all__ = [
+    "AuditDecision",
+    "AuditEntry",
     "DEFAULT_CPU_LIMIT",
     "DEFAULT_MEMORY_LIMIT",
     "DEFAULT_PIDS_LIMIT",

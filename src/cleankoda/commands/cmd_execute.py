@@ -6,8 +6,10 @@ from typing import Any
 
 from cleankoda.commands.cmd_plan import is_tool_call_display, sanitize_filename
 from cleankoda.commands.command_registry import CommandContext, CommandResult, registry
+from cleankoda.control_plane.storage import ControlPlaneStorage
 from cleankoda.plans.manager import PlanManager, PlanTask
 from cleankoda.prompts import USER_PROMPT_EXECUTE
+from cleankoda.shared.protocol import RpcMethod
 from cleankoda.state import (
     AgentActivity,
     clear_status,
@@ -24,23 +26,31 @@ REVIEW_PHASE_KEYWORDS = re.compile(
 
 
 async def get_workspace_diff(agent: Any | None) -> str:
-    """Fetch compact git status and diff output from the project workspace.
+    """Fetch compact git status and diff output through the Control Plane RPC boundary.
 
     Args:
-        agent: Agent instance with sandbox environment access.
+        agent: Agent instance with sandbox RPC access.
 
     Returns:
         Formatted git status and diff text, truncated to max 1,500 chars.
     """
-    if not agent or not getattr(agent, "sandbox", None) or not getattr(agent.sandbox, "current_env", None):
+    sandbox = getattr(agent, "sandbox", None) if agent else None
+    if sandbox is None:
         return "(No sandbox environment available for diff)"
 
-    env = agent.sandbox.current_env
-    status_res = await env.run(command="git status -s", timeout=10)
-    diff_res = await env.run(command="git diff", timeout=15)
+    status_resp = await sandbox.execute_rpc(
+        RpcMethod.EXEC_SHELL,
+        {"command": "git status -s"},
+        timeout_s=10.0,
+    )
+    diff_resp = await sandbox.execute_rpc(
+        RpcMethod.EXEC_SHELL,
+        {"command": "git diff"},
+        timeout_s=15.0,
+    )
 
-    status_out = status_res.get("output", "").strip() or status_res.get("stdout", "").strip()
-    diff_out = diff_res.get("output", "").strip() or diff_res.get("stdout", "").strip()
+    status_out = status_resp.stdout.strip()
+    diff_out = diff_resp.stdout.strip()
 
     status_str = f"--- Git Status ---\n{status_out}\n" if status_out else "--- Git Status ---\n(Clean working tree)\n"
     diff_str = f"--- Git Diff ---\n{diff_out}\n" if diff_out else ""
@@ -92,16 +102,14 @@ async def cmd_execute(args: list[str], ctx: CommandContext) -> CommandResult:
         if (ctx.agent and ctx.agent.sandbox)
         else Path.cwd()
     )
-    plans_dir = workspace_path / ".cleankoda" / "plans"
+    storage = ControlPlaneStorage.for_workspace(workspace_path)
     safe_title = sanitize_filename(active_issue.title)
-    file_name = f"plan_{safe_title}_{active_issue.id}.md"
-    plan_path = plans_dir / file_name
+    plan_path = storage.plan_file_for(safe_title, active_issue.id)
 
     plan_mgr = PlanManager(plan_path)
     if not plan_mgr.exists():
-        rel_path = f".cleankoda/plans/{file_name}"
         return CommandResult(
-            output=f"No implementation plan found at {rel_path}. Run '/plan' to generate one first."
+            output=f"No implementation plan found at {plan_path}. Run '/plan' to generate one first."
         )
 
     run_all = bool(args and args[0].lower() in ("all", "--all"))

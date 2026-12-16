@@ -7,6 +7,7 @@ from prompt_toolkit.widgets import Button, Dialog, RadioList
 from cleankoda.commands.command_registry import CommandContext, CommandResult, registry
 from cleankoda.config import config
 from cleankoda.sandbox import AVAILABLE_IMAGES
+from cleankoda.shared.protocol import RpcMethod
 
 
 async def _show_tui_modal_sandbox_dialog(
@@ -92,11 +93,11 @@ async def select_sandbox_interactive(
 
 @registry.register(
     "sandbox",
-    description="Konfiguriert die Docker-Sandbox oder schaltet sie aus",
-    usage="/sandbox [off|image_name]",
+    description="Configure the sandbox environment or inspect its isolation boundaries",
+    usage="/sandbox [off|inspect|image_name]",
 )
 async def cmd_sandbox(args: list[str], ctx: CommandContext) -> CommandResult:
-    """Slash-Command Handler für /sandbox."""
+    """Slash-command handler for /sandbox."""
     sandbox = getattr(ctx.agent, "sandbox", None) if ctx and ctx.agent else None
     if not sandbox:
         return CommandResult(output="Error: Sandbox is not available in command context.")
@@ -106,7 +107,26 @@ async def cmd_sandbox(args: list[str], ctx: CommandContext) -> CommandResult:
     else:
         target = await select_sandbox_interactive(ctx)
         if target is None:
-            return CommandResult(output="Sandbox-Auswahl abgebrochen.")
+            return CommandResult(output="Sandbox selection cancelled.")
+
+    if target.lower() == "inspect":
+        resp = await sandbox.execute_rpc(RpcMethod.SYS_INSPECT)
+        if not resp.ok:
+            return CommandResult(output=f"Sandbox inspect failed: {resp.error or 'Unknown error'}")
+        data = resp.data
+        leaked = data.get("leaked_sensitive_keys", [])
+        lines = [
+            "Sandbox Isolation Inspection",
+            f"  Isolation Level : {sandbox.isolation_level.value}",
+            f"  Image           : {sandbox.get_sandbox_image().id}",
+            f"  UID / GID       : {data.get('uid')} / {data.get('gid')}",
+            f"  Hostname        : {data.get('hostname')}",
+            f"  Workspace       : {data.get('workspace')}",
+            f"  RootFS ReadOnly : {data.get('rootfs_readonly')}",
+            f"  Env Keys Count  : {len(data.get('env_keys', []))}",
+            f"  Leaked Secrets  : {', '.join(leaked) if leaked else 'none (0)'}",
+        ]
+        return CommandResult(output="\n".join(lines))
 
     if target.lower() in ("off", "host"):
         msg = await sandbox.switch_runner(False)

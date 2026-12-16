@@ -1,54 +1,57 @@
-import asyncio
-from typing import Any
-from pathlib import Path
+"""Read-file tool delegating exclusively through the Control Plane RPC boundary."""
 
+from typing import Any
+
+from cleankoda.sandbox import Sandbox
+from cleankoda.shared.protocol import RpcMethod
 from cleankoda.tools.tool_base import Tool
 
-class ReadFile(Tool):
 
-    def __init__(self, workspace: Path):
-        self.workspace_root = workspace.resolve()
+class ReadFile(Tool):
+    """Agent tool for reading text files inside the sandbox via typed `fs.read` RPC."""
+
+    def __init__(self, sandbox: Sandbox, max_chars: int = 50_000) -> None:
+        self.sandbox = sandbox
+        self.max_chars = max_chars
 
     @property
     def schema(self) -> list[dict[str, Any]]:
-      """OpenAI / LiteLLM Tool Schema definition."""
-      return [
-          {
-              "type": "function",
-              "function": {
-                  "name": "read_file",
-                  "description": "Read a text file and return its contents.",
-                  "parameters": {
-                      "type": "object",
-                      "properties": {
-                          "path": {"type": "string", "description": "Path of the file to read"},
-                      },
-                      "required": ["path"],
-                  },
-              },
-          },
-      ]
-
-    def _resolve_safe_path(self, relative_path: str | Path) -> Path:
-        target = (self.workspace_root / relative_path).resolve()
-        try:
-            target.relative_to(self.workspace_root)
-        except ValueError:
-            raise PermissionError(f"Access Denied: '{relative_path}' points outside workspace root.")
-        return target
-
-
-    def _read_sync(self, path: str, max_chars: int = 50_000) -> str:
-        safe_path = self._resolve_safe_path(path)
-        if not safe_path.exists():
-            return f"Error: File '{path}' does not exist."
-        if safe_path.is_dir():
-            return f"Error: '{path}' is a directory, not a file."
-
-        content = safe_path.read_text(encoding="utf-8", errors="replace")
-        if len(content) > max_chars:
-            return content[:max_chars] + f"\n\n[... Truncated after {max_chars} characters ...]"
-        return content
+        """OpenAI / LiteLLM Tool Schema definition."""
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "Read a text file and return its contents.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": "Path of the file to read",
+                            },
+                        },
+                        "required": ["path"],
+                    },
+                },
+            },
+        ]
 
     async def execute(self, path: str) -> str:
-        return await asyncio.to_thread(self._read_sync, path)
+        """Read a file inside the active sandbox via the policy-gated `fs.read` RPC."""
+        response = await self.sandbox.execute_rpc(
+            RpcMethod.FS_READ,
+            {"path": path},
+        )
+        if not response.ok:
+            return f"Error: {response.error or f'Unable to read file {path!r}.'}"
+
+        content = str(response.data.get("content", ""))
+        if len(content) > self.max_chars:
+            return (
+                content[: self.max_chars]
+                + f"\n\n[... Truncated after {self.max_chars} characters ...]"
+            )
+        if response.truncated:
+            return content + "\n\n[... Truncated at sandbox file byte limit ...]"
+        return content

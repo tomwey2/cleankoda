@@ -1,43 +1,177 @@
-"""Workspace execution environment lifecycle facade with fail-closed security semantics."""
+"""Workspace execution environment lifecycle facade with policy-gated RPC boundary."""
 
 from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
+from cleankoda.control_plane.policy import AuditLog, PolicyEngine, PolicyViolationError
 from cleankoda.sandbox.base_env import ExecutionEnvironment, UnavailableEnvironment
 from cleankoda.sandbox.config import DEFAULT_IMAGE, SandboxImageOption
 from cleankoda.sandbox.docker_env import DockerEnvironment
+from cleankoda.sandbox.drivers.base import SandboxDriver
+from cleankoda.sandbox.drivers.docker_driver import DockerSandboxDriver
+from cleankoda.sandbox.drivers.local_dev_driver import LocalProcessSandboxDriver
 from cleankoda.sandbox.host_env import HostEnvironment
-from cleankoda.shared.models import IsolationLevel
+from cleankoda.shared.limits import DEFAULT_RPC_TIMEOUT_S, SANDBOX_WORKSPACE_DIR
+from cleankoda.shared.models import (
+    IsolationLevel,
+    NetworkPolicy,
+    SandboxHandle,
+    SandboxSpec,
+    SandboxState,
+)
+from cleankoda.shared.protocol import RpcMethod, RpcRequest, RpcResponse
 from cleankoda.state import clear_status, set_status
 
 
 class Sandbox:
-    """Manages workspace execution environment lifecycle (hardened docker / dev-only local)."""
+    """Manages workspace execution environment lifecycle and policy-gated RPC execution."""
 
     def __init__(
         self,
         workspace: Path,
         default_image_id: str | None = DEFAULT_IMAGE,
         allow_dev_fallback: bool = False,
+        policy_engine: PolicyEngine | None = None,
+        audit_log: AuditLog | None = None,
+        driver: SandboxDriver | None = None,
     ) -> None:
         self.workspace = workspace.resolve()
         self.workspace_path = self.workspace
         self.is_starting: bool = False
         self.allow_dev_fallback: bool = allow_dev_fallback
         self.last_error: str | None = None
+        self.policy_engine: PolicyEngine = policy_engine or PolicyEngine(audit_log=audit_log)
+        self._custom_driver: SandboxDriver | None = driver
+        self._driver: SandboxDriver | None = driver
+        self._active_handle: SandboxHandle | None = None
+        self._session_sandbox_id: str = f"sbx-{uuid4().hex[:10]}"
 
         self.current_env: ExecutionEnvironment = HostEnvironment(self.workspace)
         if default_image_id and default_image_id != "host":
             self.current_env = DockerEnvironment(default_image_id, self.workspace)
 
     @property
+    def audit_log(self) -> AuditLog:
+        """Return the Control Plane audit log attached to this sandbox's PolicyEngine."""
+        return self.policy_engine.audit_log
+
+    @property
     def isolation_level(self) -> IsolationLevel:
         """Return the isolation level of the active execution environment."""
+        if self._custom_driver is not None:
+            return self._custom_driver.isolation_level
         return self.current_env.isolation_level
 
     @property
     def is_available(self) -> bool:
         """Return True if the current execution environment is ready to execute commands."""
         return not isinstance(self.current_env, UnavailableEnvironment)
+
+    @property
+    def active_handle(self) -> SandboxHandle | None:
+        """Return the active SandboxHandle if one has been provisioned."""
+        return self._active_handle
+
+    async def _ensure_driver_and_handle(self) -> tuple[SandboxDriver, SandboxHandle]:
+        """Ensure an active SandboxDriver and SandboxHandle exist for the current environment."""
+        if self._custom_driver is not None:
+            if (
+                self._active_handle is None
+                or self._active_handle.state == SandboxState.DESTROYED
+            ):
+                spec = SandboxSpec(
+                    image_id=self.get_sandbox_image().id,
+                    network_policy=NetworkPolicy.NONE,
+                    ephemeral_workspace=False,
+                    host_workspace_path=self.workspace,
+                )
+                self._active_handle = await self._custom_driver.provision(spec)
+            return self._custom_driver, self._active_handle
+
+        if isinstance(self.current_env, DockerEnvironment):
+            if self.current_env.container is None:
+                await self.current_env.start_async()
+            container_id = str(self.current_env.container.id)
+            if (
+                not isinstance(self._driver, DockerSandboxDriver)
+                or self._active_handle is None
+                or self._active_handle.runtime_ref != container_id
+                or self._active_handle.state == SandboxState.DESTROYED
+            ):
+                self._driver = DockerSandboxDriver(docker_client=self.current_env.client)
+                self._active_handle = SandboxHandle(
+                    sandbox_id=self.current_env.sandbox_id,
+                    backend="docker",
+                    isolation_level=IsolationLevel.HARDENED_DOCKER,
+                    state=SandboxState.ASSIGNED,
+                    image_id=self.current_env.image.id,
+                    network_policy=self.current_env.network_policy,
+                    workspace_path=SANDBOX_WORKSPACE_DIR,
+                    runtime_ref=container_id,
+                    ephemeral_workspace=False,
+                )
+            return self._driver, self._active_handle
+
+        if (
+            not isinstance(self._driver, LocalProcessSandboxDriver)
+            or self._active_handle is None
+            or self._active_handle.state == SandboxState.DESTROYED
+            or self._active_handle.workspace_path != str(self.workspace)
+        ):
+            self._driver = LocalProcessSandboxDriver()
+            spec = SandboxSpec(
+                image_id="host",
+                network_policy=NetworkPolicy.NONE,
+                ephemeral_workspace=False,
+                host_workspace_path=self.workspace,
+            )
+            self._active_handle = await self._driver.provision(spec)
+        return self._driver, self._active_handle
+
+    async def execute_rpc(
+        self,
+        method: RpcMethod,
+        params: dict[str, Any] | None = None,
+        timeout_s: float = DEFAULT_RPC_TIMEOUT_S,
+    ) -> RpcResponse:
+        """Evaluate Control Plane policy, dispatch typed RPC into the sandbox, and audit outcome."""
+        request = RpcRequest(
+            method=method,
+            params=params or {},
+            timeout_s=timeout_s,
+        )
+
+        if not self.is_available:
+            reason = (
+                f"Sandbox is unavailable ({getattr(self.current_env, 'reason', 'unknown')}). "
+                f"Fail-closed: refusing RPC '{method.value}'."
+            )
+            self.policy_engine.record_denial(self._session_sandbox_id, request, reason)
+            return RpcResponse(
+                rpc_id=request.rpc_id,
+                method=request.method,
+                ok=False,
+                exit_code=126,
+                error=reason,
+            )
+
+        try:
+            self.policy_engine.evaluate(self._session_sandbox_id, request)
+        except PolicyViolationError as exc:
+            return RpcResponse(
+                rpc_id=request.rpc_id,
+                method=request.method,
+                ok=False,
+                exit_code=126,
+                stderr=exc.reason,
+                error=exc.reason,
+            )
+
+        driver, handle = await self._ensure_driver_and_handle()
+        response = await driver.execute_rpc(handle, request)
+        self.policy_engine.record_result(self._session_sandbox_id, request, response)
+        return response
 
     async def start_async(self) -> None:
         """Start the configured execution environment if it is a Docker environment."""
@@ -53,6 +187,10 @@ class Sandbox:
         downgrading to host execution.
         """
         self.current_env.stop()
+        self._active_handle = None
+        self._session_sandbox_id = f"sbx-{uuid4().hex[:10]}"
+        if self._custom_driver is None:
+            self._driver = None
         self.last_error = None
 
         if image_id and image_id != "host":
@@ -111,3 +249,7 @@ class Sandbox:
     def stop(self) -> None:
         """Cleanly shut down the active execution environment."""
         self.current_env.stop()
+        self._active_handle = None
+        self._session_sandbox_id = f"sbx-{uuid4().hex[:10]}"
+        if self._custom_driver is None:
+            self._driver = None

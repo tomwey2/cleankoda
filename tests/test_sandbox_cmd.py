@@ -22,9 +22,9 @@ class TestSandboxCommand(unittest.TestCase):
     def setUp(self):
         self.sandbox = Sandbox(default_image_id=None, workspace=Path.cwd())
         self.tools = [
-            ListDir(workspace=Path.cwd()),
-            ReadFile(workspace=Path.cwd()),
-            WriteFile(workspace=Path.cwd()),
+            ListDir(sandbox=self.sandbox),
+            ReadFile(sandbox=self.sandbox),
+            WriteFile(sandbox=self.sandbox),
             Bash(sandbox=self.sandbox),
         ]
         self.agent = Agent(

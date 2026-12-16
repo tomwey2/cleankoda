@@ -14,6 +14,29 @@ from cleankoda.shared.limits import (
     DEFAULT_WORKSPACE_TMPFS_MB,
     SANDBOX_WORKSPACE_DIR,
 )
+from cleankoda.shared.protocol import RpcMethod
+
+
+class AuditDecision(str, Enum):
+    """Policy engine evaluation outcome for an RPC call."""
+
+    ALLOW = "ALLOW"
+    DENY = "DENY"
+
+
+class AuditEntry(BaseModel):
+    """Immutable audit record capturing a Control Plane policy & execution outcome."""
+
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    sandbox_id: str
+    rpc_id: str
+    method: RpcMethod
+    decision: AuditDecision
+    reason: str = ""
+    duration_ms: float = 0.0
+    exit_code: int | None = None
+    truncated: bool = False
+    timed_out: bool = False
 
 
 class IsolationLevel(str, Enum):

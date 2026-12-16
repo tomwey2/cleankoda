@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from cleankoda.agent import Agent
 from cleankoda.commands.command_registry import CommandContext, CommandResult, registry
+from cleankoda.control_plane.storage import ControlPlaneStorage
 from cleankoda.prompts import USER_PROMPT_PLAN
 from cleankoda.state import (
     ActiveIssueContext,
@@ -160,17 +161,16 @@ async def cmd_plan(args: list[str], ctx: CommandContext) -> CommandResult:
               if (ctx.agent and ctx.agent.sandbox)
               else Path.cwd()
           )
-          plans_dir = workspace_path / ".cleankoda" / "plans"
-          plans_dir.mkdir(parents=True, exist_ok=True)
+          storage = ControlPlaneStorage.for_workspace(workspace_path)
+          storage.plans_dir.mkdir(parents=True, exist_ok=True)
 
           if active_issue:
             safe_title = sanitize_filename(active_issue.title)
-            file_name = f"plan_{safe_title}_{active_issue.id}.md"
+            target_file = storage.plan_file_for(safe_title, active_issue.id)
           else:
             safe_title = sanitize_filename(goal_arg[:30])
-            file_name = f"plan_{safe_title}.md"
+            target_file = storage.plan_file_for(safe_title)
 
-          target_file = plans_dir / file_name
           target_file.write_text(full_plan, encoding="utf-8")
 
           set_activity(AgentActivity.REVIEWING_PLAN, "Plan ready for review")
@@ -179,17 +179,17 @@ async def cmd_plan(args: list[str], ctx: CommandContext) -> CommandResult:
               "Run '/execute' to start, type feedback to refine, or '/abort' to discard",
           )
 
-          rel_path = f".cleankoda/plans/{file_name}"
+          plan_location = str(target_file)
           success_msg = (
               "\n  ✓ Implementation plan successfully generated and saved:\n"
-              f"    → {rel_path}\n"
+              f"    → {plan_location}\n"
           )
           if tui:
             tui.conversation_area.text += success_msg
             tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
             app.invalidate()
           else:
-            return CommandResult(output=f"{full_plan}\n\nSaved to {rel_path}")
+            return CommandResult(output=f"{full_plan}\n\nSaved to {plan_location}")
 
           return CommandResult(output=None)
         else:
