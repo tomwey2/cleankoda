@@ -1,7 +1,7 @@
 """Workspace execution environment lifecycle facade with policy-gated RPC boundary."""
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from cleankoda.control_plane.policy import AuditLog, PolicyEngine, PolicyViolationError
@@ -16,12 +16,16 @@ from cleankoda.shared.limits import DEFAULT_RPC_TIMEOUT_S, SANDBOX_WORKSPACE_DIR
 from cleankoda.shared.models import (
     IsolationLevel,
     NetworkPolicy,
+    PoolStats,
     SandboxHandle,
     SandboxSpec,
     SandboxState,
 )
 from cleankoda.shared.protocol import RpcMethod, RpcRequest, RpcResponse
 from cleankoda.state import clear_status, set_status
+
+if TYPE_CHECKING:
+    from cleankoda.control_plane.sandbox_manager import SandboxLifecycleManager
 
 
 class Sandbox:
@@ -35,16 +39,25 @@ class Sandbox:
         policy_engine: PolicyEngine | None = None,
         audit_log: AuditLog | None = None,
         driver: SandboxDriver | None = None,
+        lifecycle_manager: "SandboxLifecycleManager | None" = None,
+        ephemeral_workspace: bool = False,
     ) -> None:
         self.workspace = workspace.resolve()
         self.workspace_path = self.workspace
         self.is_starting: bool = False
         self.allow_dev_fallback: bool = allow_dev_fallback
+        self.ephemeral_workspace: bool = ephemeral_workspace
         self.last_error: str | None = None
-        self.policy_engine: PolicyEngine = policy_engine or PolicyEngine(audit_log=audit_log)
+        self.lifecycle_manager: "SandboxLifecycleManager | None" = lifecycle_manager
+        self.policy_engine: PolicyEngine = (
+            lifecycle_manager.policy_engine
+            if lifecycle_manager is not None
+            else (policy_engine or PolicyEngine(audit_log=audit_log))
+        )
         self._custom_driver: SandboxDriver | None = driver
         self._driver: SandboxDriver | None = driver
         self._active_handle: SandboxHandle | None = None
+        self._managed_sandbox_id: str | None = None
         self._session_sandbox_id: str = f"sbx-{uuid4().hex[:10]}"
 
         self.current_env: ExecutionEnvironment = HostEnvironment(self.workspace)
@@ -59,6 +72,8 @@ class Sandbox:
     @property
     def isolation_level(self) -> IsolationLevel:
         """Return the isolation level of the active execution environment."""
+        if self.lifecycle_manager is not None:
+            return self.lifecycle_manager.driver.isolation_level
         if self._custom_driver is not None:
             return self._custom_driver.isolation_level
         return self.current_env.isolation_level
@@ -136,6 +151,26 @@ class Sandbox:
         timeout_s: float = DEFAULT_RPC_TIMEOUT_S,
     ) -> RpcResponse:
         """Evaluate Control Plane policy, dispatch typed RPC into the sandbox, and audit outcome."""
+        if self.lifecycle_manager is not None:
+            if self._managed_sandbox_id is None:
+                spec = SandboxSpec(
+                    image_id=self.get_sandbox_image().id,
+                    network_policy=NetworkPolicy.NONE,
+                    ephemeral_workspace=self.ephemeral_workspace,
+                    host_workspace_path=None if self.ephemeral_workspace else self.workspace,
+                )
+                summary = await self.lifecycle_manager.claim_sandbox(
+                    owner="cli-session",
+                    spec=spec,
+                )
+                self._managed_sandbox_id = summary.sandbox_id
+            return await self.lifecycle_manager.execute_rpc(
+                self._managed_sandbox_id,
+                method,
+                params=params,
+                timeout_s=timeout_s,
+            )
+
         request = RpcRequest(
             method=method,
             params=params or {},
@@ -246,10 +281,40 @@ class Sandbox:
             return await self.switch_runner(True, image_id)
         return await self.switch_runner(False)
 
+    async def reset_session(self, reason: str = "session_reset") -> None:
+        """Destroy any tainted ephemeral sandbox so the next session gets a fresh instance."""
+        if self.lifecycle_manager is not None and self._managed_sandbox_id is not None:
+            sandbox_id = self._managed_sandbox_id
+            self._managed_sandbox_id = None
+            await self.lifecycle_manager.destroy_sandbox(sandbox_id, reason=reason)
+        elif (
+            self._driver is not None
+            and self._active_handle is not None
+            and self._active_handle.ephemeral_workspace
+        ):
+            handle = self._active_handle
+            self._active_handle = None
+            await self._driver.destroy(handle)
+        else:
+            self._active_handle = None
+        self._session_sandbox_id = f"sbx-{uuid4().hex[:10]}"
+
+    def get_pool_stats(self) -> PoolStats:
+        """Return warm-pool and reaper telemetry from the lifecycle manager (or local summary)."""
+        if self.lifecycle_manager is not None:
+            return self.lifecycle_manager.get_pool_stats()
+        active_count = 1 if self._active_handle is not None else 0
+        return PoolStats(
+            target_warm_size=0,
+            warm_ready=0,
+            active_assigned=active_count,
+        )
+
     def stop(self) -> None:
         """Cleanly shut down the active execution environment."""
         self.current_env.stop()
         self._active_handle = None
+        self._managed_sandbox_id = None
         self._session_sandbox_id = f"sbx-{uuid4().hex[:10]}"
         if self._custom_driver is None:
             self._driver = None

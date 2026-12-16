@@ -87,6 +87,13 @@ class SlashCommandCompleter(Completer):
                     display="inspect",
                     display_meta="Inspect sandbox isolation boundaries via sys.inspect",
                 )
+            if "pool".startswith(word_lower):
+                yield Completion(
+                    text="pool",
+                    start_position=-len(word),
+                    display="pool",
+                    display_meta="Show sandbox warm pool & TTL reaper telemetry",
+                )
             return
 
         # 2. Wort vor dem Cursor ermitteln

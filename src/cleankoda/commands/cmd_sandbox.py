@@ -94,7 +94,7 @@ async def select_sandbox_interactive(
 @registry.register(
     "sandbox",
     description="Configure the sandbox environment or inspect its isolation boundaries",
-    usage="/sandbox [off|inspect|image_name]",
+    usage="/sandbox [off|inspect|pool|image_name]",
 )
 async def cmd_sandbox(args: list[str], ctx: CommandContext) -> CommandResult:
     """Slash-command handler for /sandbox."""
@@ -108,6 +108,21 @@ async def cmd_sandbox(args: list[str], ctx: CommandContext) -> CommandResult:
         target = await select_sandbox_interactive(ctx)
         if target is None:
             return CommandResult(output="Sandbox selection cancelled.")
+
+    if target.lower() == "pool":
+        stats = sandbox.get_pool_stats()
+        lines = [
+            "Sandbox Warm Pool & Lifecycle Telemetry",
+            f"  Isolation Level : {sandbox.isolation_level.value}",
+            f"  Warm Ready      : {stats.warm_ready} / {stats.target_warm_size}",
+            f"  Active Assigned : {stats.active_assigned}",
+            f"  Warm Claims     : {stats.warm_claims} (avg {stats.avg_warm_claim_ms:.1f} ms)",
+            f"  Cold Boots      : {stats.cold_boots} (avg {stats.avg_cold_boot_ms:.1f} ms)",
+            f"  Destroyed Total : {stats.destroyed_total}",
+            f"  Reaped Idle/TTL : {stats.reaped_idle} / {stats.reaped_expired}",
+            f"  Orphans Cleaned : {stats.orphans_cleaned}",
+        ]
+        return CommandResult(output="\n".join(lines))
 
     if target.lower() == "inspect":
         resp = await sandbox.execute_rpc(RpcMethod.SYS_INSPECT)
