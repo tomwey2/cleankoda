@@ -14,15 +14,15 @@ class TestToolsClass(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             ws_path = Path(tmpdir).resolve()
             sandbox = Sandbox(default_image_id=None, workspace=ws_path)
-            list_dir = ListDir(workspace=ws_path)
-            read_file = ReadFile(workspace=ws_path)
-            write_file = WriteFile(workspace=ws_path)
+            list_dir = ListDir(sandbox=sandbox)
+            read_file = ReadFile(sandbox=sandbox)
+            write_file = WriteFile(sandbox=sandbox)
             bash_cmd = Bash(sandbox=sandbox)
 
             self.assertEqual(sandbox.workspace, ws_path)
-            self.assertEqual(list_dir.workspace_root, ws_path)
-            self.assertEqual(read_file.workspace_root, ws_path)
-            self.assertEqual(write_file.workspace_root, ws_path)
+            self.assertEqual(list_dir.sandbox, sandbox)
+            self.assertEqual(read_file.sandbox, sandbox)
+            self.assertEqual(write_file.sandbox, sandbox)
             self.assertEqual(bash_cmd.sandbox, sandbox)
 
     def test_tools_file_operations(self):
@@ -31,9 +31,9 @@ class TestToolsClass(unittest.TestCase):
                 ws_path = Path(tmpdir).resolve()
                 sandbox = Sandbox(default_image_id=None, workspace=ws_path)
                 tools_list = [
-                    ListDir(workspace=ws_path),
-                    ReadFile(workspace=ws_path),
-                    WriteFile(workspace=ws_path),
+                    ListDir(sandbox=sandbox),
+                    ReadFile(sandbox=sandbox),
+                    WriteFile(sandbox=sandbox),
                     Bash(sandbox=sandbox),
                 ]
                 tools = ToolRegistry(tools=tools_list)
@@ -69,9 +69,9 @@ class TestToolsClass(unittest.TestCase):
             ws_path = Path(tmpdir).resolve()
             sandbox = Sandbox(default_image_id=None, workspace=ws_path)
             tools_list = [
-                ListDir(workspace=ws_path),
-                ReadFile(workspace=ws_path),
-                WriteFile(workspace=ws_path),
+                ListDir(sandbox=sandbox),
+                ReadFile(sandbox=sandbox),
+                WriteFile(sandbox=sandbox),
                 Bash(sandbox=sandbox),
             ]
             tools = ToolRegistry(tools=tools_list)

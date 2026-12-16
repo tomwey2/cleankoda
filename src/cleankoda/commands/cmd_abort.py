@@ -4,6 +4,7 @@ from pathlib import Path
 
 from cleankoda.commands.cmd_plan import sanitize_filename
 from cleankoda.commands.command_registry import CommandContext, CommandResult, registry
+from cleankoda.control_plane.storage import ControlPlaneStorage
 from cleankoda.state import (
     AgentActivity,
     clear_status,
@@ -30,13 +31,13 @@ async def cmd_abort(args: list[str], ctx: CommandContext) -> CommandResult:
             if (ctx.agent and getattr(ctx.agent, "sandbox", None))
             else Path.cwd()
         )
-        plans_dir = workspace_path / ".cleankoda" / "plans"
+        storage = ControlPlaneStorage.for_workspace(workspace_path)
+        plans_dir = storage.plans_dir
 
         if plans_dir.exists():
             if active_issue:
                 safe_title = sanitize_filename(active_issue.title)
-                file_name = f"plan_{safe_title}_{active_issue.id}.md"
-                plan_file = plans_dir / file_name
+                plan_file = storage.plan_file_for(safe_title, active_issue.id)
                 if plan_file.exists():
                     plan_file.unlink()
             else:

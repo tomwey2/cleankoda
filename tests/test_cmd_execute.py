@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from cleankoda.commands.cmd_execute import cmd_execute, get_workspace_diff, should_request_review
 from cleankoda.commands.command_registry import CommandContext
+from cleankoda.control_plane import ControlPlaneStorage
 from cleankoda.its import IssueState
+from cleankoda.shared.protocol import RpcMethod, RpcResponse
 from cleankoda.state import ActiveIssueContext, AgentActivity, get_activity, set_active_issue
 
 
@@ -60,9 +62,9 @@ class TestCmdExecute(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             ws_path = Path(tmpdir)
-            plans_dir = ws_path / ".cleankoda" / "plans"
-            plans_dir.mkdir(parents=True, exist_ok=True)
-            plan_file = plans_dir / "plan_add-feature_101.md"
+            storage = ControlPlaneStorage.for_workspace(ws_path)
+            storage.plans_dir.mkdir(parents=True, exist_ok=True)
+            plan_file = storage.plan_file_for("add-feature", "101")
             plan_file.write_text(
                 "### Phase 1\n- [ ] Task One\n- [ ] Task Two\n", encoding="utf-8"
             )
@@ -98,9 +100,9 @@ class TestCmdExecute(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             ws_path = Path(tmpdir)
-            plans_dir = ws_path / ".cleankoda" / "plans"
-            plans_dir.mkdir(parents=True, exist_ok=True)
-            plan_file = plans_dir / "plan_full-task_102.md"
+            storage = ControlPlaneStorage.for_workspace(ws_path)
+            storage.plans_dir.mkdir(parents=True, exist_ok=True)
+            plan_file = storage.plan_file_for("full-task", "102")
             plan_file.write_text(
                 "### Phase 1\n- [ ] Step 1\n- [ ] Step 2\n", encoding="utf-8"
             )
@@ -129,14 +131,24 @@ class TestCmdExecute(unittest.TestCase):
 
     def test_get_workspace_diff(self):
         mock_agent = MagicMock()
-        mock_env = MagicMock()
-        mock_agent.sandbox.current_env = mock_env
-
-        mock_env.run = AsyncMock()
-        mock_env.run.side_effect = [
-            {"output": "M src/file.py"},
-            {"output": "diff --git a/src/file.py b/src/file.py\n+new line"},
-        ]
+        mock_agent.sandbox.execute_rpc = AsyncMock(
+            side_effect=[
+                RpcResponse(
+                    rpc_id="rpc-git-status",
+                    method=RpcMethod.EXEC_SHELL,
+                    ok=True,
+                    exit_code=0,
+                    stdout="M src/file.py",
+                ),
+                RpcResponse(
+                    rpc_id="rpc-git-diff",
+                    method=RpcMethod.EXEC_SHELL,
+                    ok=True,
+                    exit_code=0,
+                    stdout="diff --git a/src/file.py b/src/file.py\n+new line",
+                ),
+            ]
+        )
 
         async def _test():
             diff_text = await get_workspace_diff(mock_agent)
@@ -155,9 +167,9 @@ class TestCmdExecute(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             ws_path = Path(tmpdir)
-            plans_dir = ws_path / ".cleankoda" / "plans"
-            plans_dir.mkdir(parents=True, exist_ok=True)
-            plan_file = plans_dir / "plan_hitl-feature_104.md"
+            storage = ControlPlaneStorage.for_workspace(ws_path)
+            storage.plans_dir.mkdir(parents=True, exist_ok=True)
+            plan_file = storage.plan_file_for("hitl-feature", "104")
             plan_file.write_text(
                 "### Phase 1: Unit Tests (Red Phase)\n"
                 "- [ ] Write red test\n\n"
@@ -169,12 +181,24 @@ class TestCmdExecute(unittest.TestCase):
             mock_memory = MagicMock()
             mock_agent = MagicMock()
             mock_agent.sandbox.workspace = ws_path
-            mock_env = MagicMock()
-            mock_agent.sandbox.current_env = mock_env
-            mock_env.run = AsyncMock(side_effect=[
-                {"output": "M tests/test_red.py"},
-                {"output": "+def test_red(): pass"},
-            ])
+            mock_agent.sandbox.execute_rpc = AsyncMock(
+                side_effect=[
+                    RpcResponse(
+                        rpc_id="rpc-hitl-status",
+                        method=RpcMethod.EXEC_SHELL,
+                        ok=True,
+                        exit_code=0,
+                        stdout="M tests/test_red.py",
+                    ),
+                    RpcResponse(
+                        rpc_id="rpc-hitl-diff",
+                        method=RpcMethod.EXEC_SHELL,
+                        ok=True,
+                        exit_code=0,
+                        stdout="+def test_red(): pass",
+                    ),
+                ]
+            )
 
             async def _fake_run(cancel_event=None):
                 yield "Agent code step"

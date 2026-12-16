@@ -12,10 +12,10 @@ from litellm.exceptions import (
     ServiceUnavailableError,
 )
 
-from cleankoda.config import config
+from cleankoda.config import AppConfig, config
 from cleankoda.llm.config import get_provider_config
 from cleankoda.memory import UsageRecord
-from cleankoda.state import clear_status, set_status
+from cleankoda.state import SessionState, get_session_state
 
 litellm.suppress_debug_info = True
 
@@ -29,6 +29,22 @@ def _get_field(obj: Any, key: str, default: Any = None) -> Any:
 
 class LLMService:
     """Service encapsulating LiteLLM interaction, cold start handling, and tool display formatting."""
+
+    def __init__(
+        self,
+        app_config: AppConfig | None = None,
+        session_state: SessionState | None = None,
+    ) -> None:
+        self._app_config: AppConfig | None = app_config
+        self._session_state: SessionState | None = session_state
+
+    @property
+    def _cfg(self) -> AppConfig:
+        return self._app_config if self._app_config is not None else config
+
+    @property
+    def _state(self) -> SessionState:
+        return self._session_state if self._session_state is not None else get_session_state()
 
     def is_cold_start_error(self, e: Exception) -> bool:
         """Checks whether an exception indicates a serverless cold start / loading model state."""
@@ -97,7 +113,7 @@ class LLMService:
         """Handles cold start status notifications, exponential backoff delay, and cancellation checks."""
         if attempt > max_attempts:
             err_msg = f"LLM could not be started after {max_attempts} attempts."
-            clear_status("llm")
+            self._state.clear_status("llm")
             return [f"[LLM Error ({provider}): {err_msg}]\n"], False
 
         # Calculate exponential backoff delay (10s, 20s, 40s, ...)
@@ -106,7 +122,7 @@ class LLMService:
             f"LLM Cold Start: attempt {attempt}/{max_attempts} ({int(current_delay)}s) [Esc to cancel]"
         )
 
-        set_status("llm", status_text)
+        self._state.set_status("llm", status_text)
 
         output_messages: list[str] = []
         output_messages.append(f"[yellow]⟳ {status_text}[/yellow]\n")
@@ -115,7 +131,7 @@ class LLMService:
         if cancel_event is not None:
             try:
                 await asyncio.wait_for(cancel_event.wait(), timeout=current_delay)
-                clear_status("llm")
+                self._state.clear_status("llm")
                 output_messages.append("[yellow]LLM startup aborted.[/yellow]\n")
                 return output_messages, False
             except asyncio.TimeoutError:
@@ -164,7 +180,7 @@ class LLMService:
         cached_tokens = int(raw_cached or 0)
 
         response_model = _get_field(response, "model", None)
-        model_name = model or (str(response_model) if response_model else config.litellm_model_identifier)
+        model_name = model or (str(response_model) if response_model else self._cfg.litellm_model_identifier)
 
         cost_usd: float | None = None
         hidden_params = _get_field(response, "_hidden_params", None)
@@ -214,9 +230,10 @@ class LLMService:
         litellm.suppress_debug_info = True
 
         # --- Step 1: Provider and API configuration ---
-        provider_config = get_provider_config(config.provider)
-        model_identifier = config.litellm_model_identifier
-        api_key = config.get_active_api_key()
+        active_cfg = self._cfg
+        provider_config = get_provider_config(active_cfg.provider)
+        model_identifier = active_cfg.litellm_model_identifier
+        api_key = active_cfg.get_active_api_key()
 
         if hasattr(messages, "messages"):
             msg_list = self.sanitize_messages(messages.messages)
@@ -228,8 +245,8 @@ class LLMService:
         kwargs: dict[str, Any] = {
             "model": model_identifier,
             "messages": msg_list,
-            "temperature": config.temperature,
-            "max_tokens": config.max_tokens,
+            "temperature": active_cfg.temperature,
+            "max_tokens": active_cfg.max_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -293,16 +310,16 @@ class LLMService:
 
             # --- Step 3: Error Handling & Cold Start Retries ---
             except AuthenticationError as e:
-                yield f"[Authentication Error ({config.provider}): Please check your API key. Details: {e}]"
+                yield f"[Authentication Error ({active_cfg.provider}): Please check your API key. Details: {e}]"
                 return
             except RateLimitError as e:
-                yield f"[Rate Limit Exceeded ({config.provider}): {e}]"
+                yield f"[Rate Limit Exceeded ({active_cfg.provider}): {e}]"
                 return
             except (ServiceUnavailableError, APIConnectionError, APIError) as e:
                 if self.is_cold_start_error(e):
                     attempt += 1
                     messages_to_yield, should_retry = await self._wait_for_cold_start(
-                        provider=config.provider,
+                        provider=active_cfg.provider,
                         attempt=attempt,
                         max_attempts=max_attempts,
                         initial_delay=initial_delay,
@@ -313,14 +330,14 @@ class LLMService:
                     if not should_retry:
                         return
                 else:
-                    clear_status("llm")
+                    self._state.clear_status("llm")
                     if isinstance(e, (APIConnectionError, ServiceUnavailableError)):
-                        yield f"[Connection Error ({config.provider}): Unable to reach server. {e}]"
+                        yield f"[Connection Error ({active_cfg.provider}): Unable to reach server. {e}]"
                     else:
-                        yield f"[LLM Error ({config.provider}): {e}]"
+                        yield f"[LLM Error ({active_cfg.provider}): {e}]"
                     return
             except Exception as e:
-                yield f"[Unexpected Error ({config.provider}): {type(e).__name__} - {e}]"
+                yield f"[Unexpected Error ({active_cfg.provider}): {type(e).__name__} - {e}]"
                 return
             finally:
-                clear_status("llm")
+                self._state.clear_status("llm")

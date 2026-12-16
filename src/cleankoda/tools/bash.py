@@ -1,30 +1,17 @@
-"""Bash execution tool module for cleankoda.
-
-Provides the `Bash` tool and `prune_output` helper for running shell commands in a sandbox
-environment with configurable timeouts and language-agnostic output pruning.
-"""
+"""Bash execution tool delegating through the policy-gated Control Plane RPC boundary."""
 
 import json
 import re
 from typing import Any
 
 from cleankoda.sandbox import Sandbox
+from cleankoda.shared.protocol import RpcMethod
 from cleankoda.tools.tool_base import Tool
 
 RE_ERROR = re.compile(
     r"(?i)error|fail|exception|fatal|traceback|compilation error"
 )
 
-# Erkennt absolute Zugriffe auf sensible Systempfade
-BLOCKED_SYSTEM_PATHS = re.compile(
-    r"(?:^|[\s;&|`$\(])(/etc|/proc|/sys|/root|/var|/dev)(?:/|[\s;&|`\)]|$)",
-    re.IGNORECASE,
-)
-
-# Erkennt gefährliche Traversal-Muster über die Sandbox-Grenzen hinweg
-DANGEROUS_TRAVERSAL = re.compile(
-    r"\.\./\.\./",  # Zwei oder mehr Ebenen nach oben
-)
 
 def _prune_stream(text: str | None, exit_code: int) -> str:
     """Prune a single output stream based on exit code and line/character limits."""
@@ -62,20 +49,14 @@ def _prune_stream(text: str | None, exit_code: int) -> str:
 
 
 def prune_output(stdout: str, stderr: str, exit_code: int) -> tuple[str, str]:
-    """Prunes stdout and stderr output streams based on execution exit code and line limits."""
+    """Prune stdout and stderr streams based on exit code and line/character limits."""
     return _prune_stream(stdout, exit_code), _prune_stream(stderr, exit_code)
 
 
 class Bash(Tool):
-    """Agent tool for running shell commands in a sandbox environment."""
+    """Agent tool for running shell commands in a sandbox via policy-gated `exec.shell` RPC."""
 
     def __init__(self, sandbox: Sandbox, timeout: int = 120) -> None:
-        """Initialize the Bash tool.
-
-        Args:
-            sandbox: Sandbox environment instance.
-            timeout: Command execution timeout in seconds (default: 120).
-        """
         self.sandbox = sandbox
         self.timeout = timeout
 
@@ -105,90 +86,37 @@ class Bash(Tool):
             },
         ]
 
-    def _is_command_safe(self, command: str) -> tuple[bool, str]:
-        """Validiert den Befehl auf versuchte System- und Verzeichnis-Ausbrüche."""
-        # 1. Check auf sensible Systemverzeichnisse
-        match = BLOCKED_SYSTEM_PATHS.search(command)
-        if match:
-            blocked_dir = match.group(1)
-            return (
-                False,
-                f"Security Error: Access to system directory '{blocked_dir}' is"
-                " forbidden. Commands must operate strictly within the project"
-                " workspace.",
-            )
-
-        # 2. Check auf Path Traversal
-        if DANGEROUS_TRAVERSAL.search(command):
-            return (
-                False,
-                "Security Error: Path traversal outside the workspace ('../../') is"
-                " forbidden.",
-            )
-
-        return True, ""
-
     async def execute(self, command: str) -> str:
-        """Executes a command in the active environment and returns a JSON result."""
+        """Execute a shell command through the Control Plane RPC boundary and prune output."""
         clean_cmd = command.strip()
-
-        # 1. Sicherheits-Check: Systemverzeichnisse abfangen
-        match = BLOCKED_SYSTEM_PATHS.search(clean_cmd)
-        if match:
-            blocked_dir = match.group(1)
-            error_msg = (
-                f"Security Error: Access to system directory '{blocked_dir}' is"
-                " forbidden. Commands must operate strictly within the project"
-                " workspace."
-            )
-            return json.dumps(
-                {
-                    "success": False,
-                    "exit_code": 126,
-                    "output": error_msg,
-                    "stdout": "",
-                    "stderr": error_msg,
-                },
-                ensure_ascii=False,
-            )
-
-        # 2. Sicherheits-Check: Path Traversal abfangen
-        if DANGEROUS_TRAVERSAL.search(clean_cmd):
-            error_msg = (
-                "Security Error: Path traversal outside the workspace ('../../') is"
-                " forbidden. Commands must operate strictly within the project"
-                " workspace."
-            )
-            return json.dumps(
-                {
-                    "success": False,
-                    "exit_code": 126,
-                    "output": error_msg,
-                    "stdout": "",
-                    "stderr": error_msg,
-                },
-                ensure_ascii=False,
-            )
-
-        # 3. Befehlsausführung in der Sandbox
-        result = await self.sandbox.current_env.run(
-            command=clean_cmd, timeout=self.timeout
+        response = await self.sandbox.execute_rpc(
+            RpcMethod.EXEC_SHELL,
+            {"command": clean_cmd},
+            timeout_s=float(self.timeout),
         )
-        exit_code = result.get("exit_code", 0)
 
-        stdout = result.get("stdout", "")
-        stderr = result.get("stderr", "")
+        exit_code = response.exit_code
+        pruned_stdout, pruned_stderr = prune_output(response.stdout, response.stderr, exit_code)
 
-        # 4. Output-Pruning
-        pruned_stdout, pruned_stderr = prune_output(stdout, stderr, exit_code)
+        combined_parts = [part for part in (pruned_stdout.strip(), pruned_stderr.strip()) if part]
+        if combined_parts:
+            combined_output = "\n".join(combined_parts)
+        elif response.error:
+            combined_output = response.error
+        else:
+            combined_output = "(No output)"
 
-        if "stdout" in result:
-            result["stdout"] = pruned_stdout
-        if "stderr" in result:
-            result["stderr"] = pruned_stderr
+        pruned_output, _ = prune_output(combined_output, "", exit_code)
 
-        if "output" in result:
-            pruned_output, _ = prune_output(result["output"], "", exit_code)
-            result["output"] = pruned_output
-
-        return json.dumps(result, ensure_ascii=False)
+        return json.dumps(
+            {
+                "success": response.ok,
+                "exit_code": exit_code,
+                "output": pruned_output,
+                "stdout": pruned_stdout,
+                "stderr": pruned_stderr,
+                "truncated": response.truncated,
+                "timed_out": response.timed_out,
+            },
+            ensure_ascii=False,
+        )

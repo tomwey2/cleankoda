@@ -1,16 +1,27 @@
+"""Sandbox image catalog and configuration helpers."""
+
 from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
 class SandboxImageOption:
-    id: str           # z. B. "python:3.11-slim" oder "host"
-    name: str         # Sprechender Titel im Menü
-    description: str  # Kurzbeschreibung für den Auswahldialog
+    """Metadata describing a selectable sandbox runtime image."""
+
+    id: str
+    name: str
+    description: str
 
 
 DEFAULT_IMAGE = "host"
+DEFAULT_HARDENED_IMAGE = "cleankoda-sandbox:local"
 
 AVAILABLE_IMAGES: list[SandboxImageOption] = [
+    # --- Hardened Local Build ---
+    SandboxImageOption(
+        id=DEFAULT_HARDENED_IMAGE,
+        name="Hardened Python Sandbox (local)",
+        description="Air-gapped non-root image with immutable /opt/sandbox/rpc_agent.py",
+    ),
     # --- Python ---
     SandboxImageOption(
         id="ghcr.io/astral-sh/uv:python3.11-bookworm-slim",
@@ -22,12 +33,11 @@ AVAILABLE_IMAGES: list[SandboxImageOption] = [
         name="Python 3.12 + uv",
         description="Astral uv, pip, Python 3.12 (Debian Bookworm)",
     ),
-
     # --- Java / Spring Boot ---
     SandboxImageOption(
         id="maven:3.9-eclipse-temurin-21",
         name="Java 21 + Maven",
-        description="Eclipse Temurin JDK 21 & Maven 3.9 (Ideal für Spring Boot 3)",
+        description="Eclipse Temurin JDK 21 & Maven 3.9 (Spring Boot 3)",
     ),
     SandboxImageOption(
         id="maven:3.9-eclipse-temurin-17",
@@ -37,9 +47,8 @@ AVAILABLE_IMAGES: list[SandboxImageOption] = [
     SandboxImageOption(
         id="gradle:jdk21",
         name="Java 21 + Gradle",
-        description="Offizielles Gradle-Image mit JDK 21",
+        description="Official Gradle image with JDK 21",
     ),
-
     # --- Node.js / React / Frontend ---
     SandboxImageOption(
         id="node:22-bookworm-slim",
@@ -49,19 +58,18 @@ AVAILABLE_IMAGES: list[SandboxImageOption] = [
     SandboxImageOption(
         id="node:20-bookworm-slim",
         name="Node.js 20 LTS",
-        description="Node 20, npm, npx, yarn (Stabiles Frontend-Environment)",
+        description="Node 20, npm, npx, yarn (Frontend environment)",
     ),
-
-    # --- System / Host ---
+    # --- System / Dev-Only Local Process ---
     SandboxImageOption(
         id="ubuntu:24.04",
         name="Ubuntu 24.04",
-        description="Allgemeines Linux Base-Environment",
+        description="General-purpose Linux base environment",
     ),
     SandboxImageOption(
         id="host",
-        name="Host (No Sandbox)",
-        description="Befehle direkt im Host-System ausführen",
+        name="Host (Dev-Only, No Container)",
+        description="Execute commands as local subprocesses (dev-only, scrubbed env)",
     ),
 ]
 
@@ -69,10 +77,19 @@ AVAILABLE_IMAGES_BY_ID: dict[str, SandboxImageOption] = {
     img.id: img for img in AVAILABLE_IMAGES
 }
 
-def get_standbox_image(id: str | None) -> SandboxImageOption:
-    """Returns the corresponding SandboxImageOption of an id."""
-    if not id or id == "host":
+
+def get_sandbox_image(image_id: str | None) -> SandboxImageOption:
+    """Return the SandboxImageOption corresponding to the given image ID."""
+    if not image_id or image_id == "host":
         return AVAILABLE_IMAGES_BY_ID["host"]
-    if id in AVAILABLE_IMAGES_BY_ID:
-        return AVAILABLE_IMAGES_BY_ID[id]
-    return SandboxImageOption(id=id, name=id, description=f"Docker image ({id})")
+    if image_id in AVAILABLE_IMAGES_BY_ID:
+        return AVAILABLE_IMAGES_BY_ID[image_id]
+    return SandboxImageOption(
+        id=image_id,
+        name=image_id,
+        description=f"Docker image ({image_id})",
+    )
+
+
+# Backward-compatible alias for legacy callers (to be removed in Phase 2).
+get_standbox_image = get_sandbox_image

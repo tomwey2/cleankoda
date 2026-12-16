@@ -1,16 +1,21 @@
-import asyncio
-from pathlib import Path
+"""Glob search tool delegating exclusively through the Control Plane RPC boundary."""
+
 from typing import Any
 
+from cleankoda.sandbox import Sandbox
+from cleankoda.shared.protocol import RpcMethod
 from cleankoda.tools.tool_base import Tool
 
-class Glob(Tool):
 
-    def __init__(self, workspace: Path):
-        self.workspace_root = workspace.resolve()
+class Glob(Tool):
+    """Agent tool for discovering files across the sandbox workspace via typed `fs.glob` RPC."""
+
+    def __init__(self, sandbox: Sandbox) -> None:
+        self.sandbox = sandbox
 
     @property
-    def schema(self) -> dict[str, Any]:
+    def schema(self) -> list[dict[str, Any]]:
+        """OpenAI / LiteLLM Tool Schema definition."""
         return [
             {
                 "type": "function",
@@ -18,7 +23,8 @@ class Glob(Tool):
                     "name": "glob",
                     "description": (
                         "Primary tool for discovering and locating files across the repository"
-                        " using patterns (e.g., '**/*.java', 'src/**/test*'). Searches recursively in a single step."
+                        " using patterns (e.g., '**/*.java', 'src/**/test*'). Searches recursively"
+                        " in a single step."
                     ),
                     "parameters": {
                         "type": "object",
@@ -55,55 +61,8 @@ class Glob(Tool):
                         "required": ["pattern"],
                     },
                 },
-        }
-    ]
-
-    def _glob_sync(
-        self,
-        pattern: str,
-        path: str = ".",
-        hidden: bool = False,
-        limit: int = 100,
-    ) -> str:
-        base_dir = (self.workspace_root / path).resolve()
-
-        # Sandboxing: Verhindern, dass außerhalb des Workspaces gesucht wird
-        if (
-            not base_dir.is_relative_to(self.workspace_root)
-            or not base_dir.is_dir()
-        ):
-            return f"Error: Path '{path}' is invalid or outside the workspace."
-
-        results: list[str] = []
-
-        try:
-            # rglob/glob Matcher
-            for item in base_dir.glob(pattern):
-                # Hidden-Files filtern (z.B. .git, .idea), falls hidden=False
-                if not hidden and any(part.startswith(".") for part in item.parts):
-                    continue
-
-                # Relativen Pfad zum Workspace für kompakte Ausgabe berechnen
-                rel_path = item.relative_to(self.workspace_root)
-                results.append(str(rel_path))
-
-                if len(results) >= limit:
-                    break
-
-            if not results:
-                return f"No files matched pattern '{pattern}'."
-
-            # Nach Pfadtiefe und Name sortieren
-            results.sort()
-            header = f"Found {len(results)} matches"
-            if len(results) >= limit:
-                header += f" (truncated at limit {limit})"
-
-            return f"{header}:\n" + "\n".join(results)
-
-        except Exception as e:
-            return f"Error executing glob pattern '{pattern}': {e}"
-
+            }
+        ]
 
     async def execute(
         self,
@@ -112,4 +71,24 @@ class Glob(Tool):
         hidden: bool = False,
         limit: int = 100,
     ) -> str:
-        return await asyncio.to_thread(self._glob_sync, pattern, path, hidden, limit)
+        """Search workspace files via the policy-gated `fs.glob` RPC."""
+        response = await self.sandbox.execute_rpc(
+            RpcMethod.FS_GLOB,
+            {
+                "pattern": pattern,
+                "path": path,
+                "hidden": hidden,
+                "limit": limit,
+            },
+        )
+        if not response.ok:
+            return f"Error: {response.error or f'Error executing glob pattern {pattern!r}.'}"
+
+        matches = [str(m) for m in response.data.get("matches", [])]
+        if not matches:
+            return f"No files matched pattern '{pattern}'."
+
+        header = f"Found {len(matches)} matches"
+        if response.truncated or len(matches) >= limit:
+            header += f" (truncated at limit {limit})"
+        return f"{header}:\n" + "\n".join(matches)

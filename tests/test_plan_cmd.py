@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from cleankoda.its import IssueState
 from cleankoda.agent import Agent
 from cleankoda.commands import CommandContext
+from cleankoda.control_plane import ControlPlaneStorage
 from cleankoda.commands.cmd_plan import (
     cmd_plan,
     create_plan_headless,
@@ -69,10 +70,12 @@ class TestCmdPlan(unittest.IsolatedAsyncioTestCase):
                 ctx = CommandContext(memory=memory, agent=agent)
                 res = await cmd_plan(["Refactor", "database", "schema"], ctx)
 
-            plans_dir = ws_path / ".cleankoda" / "plans"
+            storage = ControlPlaneStorage.for_workspace(ws_path)
+            plans_dir = storage.plans_dir
             self.assertTrue(plans_dir.exists())
-            target_file = plans_dir / "plan_refactor-database-schema.md"
+            target_file = storage.plan_file_for("refactor-database-schema")
             self.assertTrue(target_file.exists())
+            self.assertFalse(target_file.is_relative_to(ws_path.resolve()))
             file_content = target_file.read_text(encoding="utf-8")
             self.assertIn("## Plan Title", file_content)
             self.assertIn("1. Step One", file_content)
@@ -100,10 +103,12 @@ class TestCmdPlan(unittest.IsolatedAsyncioTestCase):
                 ctx = CommandContext(memory=memory, agent=agent)
                 res = await cmd_plan([], ctx)
 
-            plans_dir = ws_path / ".cleankoda" / "plans"
+            storage = ControlPlaneStorage.for_workspace(ws_path)
+            plans_dir = storage.plans_dir
             self.assertTrue(plans_dir.exists())
-            target_file = plans_dir / "plan_implement-user-profiles_CARD-500.md"
+            target_file = storage.plan_file_for("implement-user-profiles", "CARD-500")
             self.assertTrue(target_file.exists())
+            self.assertFalse(target_file.is_relative_to(ws_path.resolve()))
             file_content = target_file.read_text(encoding="utf-8")
             self.assertIn("## Profile Feature Plan", file_content)
 

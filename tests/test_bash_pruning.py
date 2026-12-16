@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock
 
 from cleankoda.sandbox import Sandbox
+from cleankoda.shared.protocol import RpcMethod, RpcResponse
 from cleankoda.tools.bash import Bash, prune_output
 
 
@@ -86,16 +87,17 @@ class TestBashPruning(unittest.TestCase):
 
     def test_bash_execute_pruning(self):
         bash = Bash(sandbox=self.sandbox)
-        mock_env = MagicMock()
         long_output = "\n".join([f"output line {i}" for i in range(100)])
-        mock_env.run = AsyncMock(return_value={
-            "success": True,
-            "exit_code": 0,
-            "output": long_output,
-            "stdout": long_output,
-            "stderr": "",
-        })
-        self.sandbox.current_env = mock_env
+        self.sandbox.execute_rpc = AsyncMock(
+            return_value=RpcResponse(
+                rpc_id="rpc-prune-1",
+                method=RpcMethod.EXEC_SHELL,
+                ok=True,
+                exit_code=0,
+                stdout=long_output,
+                stderr="",
+            )
+        )
 
         async def _run():
             result_json = await bash.execute("pytest")

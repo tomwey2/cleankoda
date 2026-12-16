@@ -22,9 +22,9 @@ class TestSandboxCommand(unittest.TestCase):
     def setUp(self):
         self.sandbox = Sandbox(default_image_id=None, workspace=Path.cwd())
         self.tools = [
-            ListDir(workspace=Path.cwd()),
-            ReadFile(workspace=Path.cwd()),
-            WriteFile(workspace=Path.cwd()),
+            ListDir(sandbox=self.sandbox),
+            ReadFile(sandbox=self.sandbox),
+            WriteFile(sandbox=self.sandbox),
             Bash(sandbox=self.sandbox),
         ]
         self.agent = Agent(
@@ -58,7 +58,7 @@ class TestSandboxCommand(unittest.TestCase):
         mock_instance.start_async.assert_awaited_once()
 
     @patch("cleankoda.sandbox.sandbox.DockerEnvironment")
-    def test_sandbox_docker_error_fallback(self, mock_docker_sandbox):
+    def test_sandbox_docker_error_fail_closed(self, mock_docker_sandbox):
         mock_instance = MagicMock()
         mock_instance.start_async = AsyncMock(side_effect=RuntimeError("Docker daemon not reachable"))
         mock_docker_sandbox.return_value = mock_instance
@@ -66,8 +66,14 @@ class TestSandboxCommand(unittest.TestCase):
         ctx = CommandContext(memory=self.agent.memory, agent=self.agent)
         res = registry.dispatch("/sandbox python:3.12-slim", ctx)
         self.assertIn("Error starting sandbox", res.output)
-        self.assertIn("Fallback to host system", res.output)
-        self.assertEqual(self.sandbox.get_sandbox_image().id, "host")
+        self.assertIn("Fail-closed", res.output)
+        self.assertNotEqual(self.sandbox.get_sandbox_image().id, "host")
+        self.assertFalse(self.sandbox.is_available)
+
+        run_result = asyncio.run(self.sandbox.current_env.run("echo should-not-run"))
+        self.assertFalse(run_result["success"])
+        self.assertEqual(run_result["exit_code"], 126)
+        self.assertIn("Fail-closed", run_result["output"])
 
     def test_sandbox_interactive_selection_in_tui(self):
         float_container = FloatContainer(content=Window(), floats=[])

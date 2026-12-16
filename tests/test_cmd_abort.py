@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 from cleankoda.commands.cmd_abort import cmd_abort
 from cleankoda.commands.command_registry import CommandContext
+from cleankoda.control_plane import ControlPlaneStorage
 from cleankoda.its import IssueState
 from cleankoda.state import (
     ActiveIssueContext,
@@ -52,9 +53,9 @@ class TestCmdAbort(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             ws_path = Path(tmpdir)
-            plans_dir = ws_path / ".cleankoda" / "plans"
-            plans_dir.mkdir(parents=True, exist_ok=True)
-            plan_file = plans_dir / "plan_plan-issue_99.md"
+            storage = ControlPlaneStorage.for_workspace(ws_path)
+            storage.plans_dir.mkdir(parents=True, exist_ok=True)
+            plan_file = storage.plan_file_for("plan-issue", "99")
             plan_file.write_text("### Phase 1\n- [ ] Task", encoding="utf-8")
 
             mock_agent = MagicMock()

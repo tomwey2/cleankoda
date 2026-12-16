@@ -1,32 +1,47 @@
 # cleankoda
 
-`cleankoda` is a terminal-based AI coding agent for clean code software development. It features a full TUI (Terminal User Interface) with multi-provider LLM support, interactive tool execution (listing files, reading/writing files, running shell commands), secure credentials management, and isolated Docker sandbox environments.
+`cleankoda` is an AI coding agent for clean code software development built on the **Control Plane + MicroVM Sandbox** architecture pattern. It runs both locally (interactive TUI & Headless CLI) and as a **Remote Execution Control Plane Gateway** (FastAPI + Resumable SSE), enforcing a hard trust boundary between trusted orchestration/secrets and untrusted code execution.
 
 ### Show Case
 ![Show Case](./cleankoda-showcase.gif)
 
+---
+
+## Documentation
+
+Detailed architectural and operational guides live in [`docs/`](./docs/):
+
+- **[System Architecture (`docs/architecture.md`)](./docs/architecture.md)** — Control Plane vs. Data Plane topology, module layout, local TUI/CLI execution sequence, multi-session isolation, and isolated Control Plane storage.
+- **[Security Model & Sandbox Drivers (`docs/security-and-sandbox.md`)](./docs/security-and-sandbox.md)** — Isolation levels (`MICROVM`, `GVISOR_KATA`, `HARDENED_DOCKER`, `PROCESS_DEV_ONLY`), hardened container flags, `rpc_agent.py`, `PolicyEngine` + `AuditLog`, and secret-filtered `WorkspaceSync`.
+- **[Remote Execution & API Reference (`docs/remote-execution.md`)](./docs/remote-execution.md)** — End-to-end remote execution lifecycle sequence, running `cleankoda --serve`, connecting via `--remote`, full REST + Resumable SSE endpoint reference, Bearer token auth, and plugging in Firecracker/E2B/Modal MicroVMs.
+
+---
+
 ## Features
 
-- **Multi-Provider LLM Support (LiteLLM)**: Seamlessly switch between **Mistral**, **OpenAI**, **Anthropic**, **Ollama**, and **Google Gemini**.
-- **Interactive TUI & Reactive Session State**: Rich terminal interface powered by `prompt-toolkit` with a scrollable `conversation_area` rendered directly from `.agents/memory.json` on startup (displaying user prompts, assistant replies, and compact tool calls while hiding system prompts and raw tool output blobs) and a reactive status line showing live state, model, sandbox, token usage (including cached tokens), and USD cost.
-- **Token Usage, Prompt Caching & Cost Tracking (`/cost`)**: Model-agnostic streaming usage tracking via LiteLLM (`stream_options={"include_usage": True}`). Records `prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `cost_usd`, and `model` per assistant turn in `.agents/memory.json` (sanitized automatically before subsequent LLM calls) so live status-bar totals and `/cost` stay accurate across restarts.
-- **TDD Implementation Planning & Step-by-Step Execution (`/plan`, `/execute`, `/abort`)**: Create structured TDD implementation plans saved under `.cleankoda/plans/` and execute them step-by-step. Features an atomic `PlanManager` for checkbox tracking (`- [ ]` -> `- [x]`) and Human-in-the-Loop (HITL) review states (`REVIEWING_PLAN` and `REVIEWING_CODE`) with dynamic action hints on status line 2. Supports free-text feedback routing for iterative plan refinement or code corrections, and `/abort` to discard plans or pause execution.
-- **Universal Output Pruning & Robust Tooling**: Language-agnostic output pruning for shell tool executions with a 120-second default timeout, retaining essential error tracebacks and test summaries while enforcing an 8,000-character hard limit per output stream.
-- **Issue Tracking Integration (`/issue`)**: Bind active ITS tickets and user stories directly into the system prompt context for targeted feature development.
-- **Isolated Docker Sandbox**: Execute shell commands safely inside containerized Docker environments (`python:3.11-slim`, `python:3.12-slim`, `node:20-slim`, `rust:latest`, `golang:1.22`, `ubuntu:24.04`) with strict resource limits (`mem_limit="2g"`, max 2 CPUs, disabled network access) or switch to direct host execution. Automatic asynchronous container launch on TUI and Headless startup.
-- **Interactive Tool Execution**: Support for tool calling in both TUI streaming and Headless modes for directory listing, file inspection, file modification, and shell command execution (with user approval).
-- **Secure Credentials Store**: Secure storage for provider API keys (`~/.config/cleankoda/credentials.json` with `0o600` file permissions) managed interactively via `/provider`.
-- **Headless & Scripting Mode**: Non-interactive execution for automated scripts, CI/CD pipelines, and shell pipes.
-- **Extensible Command Registry**: Interactive modal dialogs and slash command dispatch system (`/issue`, `/plan`, `/execute`, `/abort`, `/resume`, `/cost`, `/provider`, `/model`, `/sandbox`, `/temp`, `/help`, `/clear`, `/exit`).
-- **Persistent Memory & Conversation Archiving (`/clear`, `/resume`)**: Automatic JSON persistence in `.agents/memory.json` serving as the single source of truth for conversation history, tokens, and costs. Running `/clear` archives non-empty conversations to `.agents/conversations/YYYYMMDD_<topic-slug>.json` before resetting memory and the conversation view, and `/resume` lets you restore any archived conversation.
+- **Control Plane + MicroVM Sandbox Architecture**: Strict trust boundary separating LLM credentials, policy enforcement, and session state (Control Plane) from untrusted code execution (Data Plane). Every tool (`read_file`, `write_file`, `list_dir`, `glob`, `bash`) crosses a typed JSON-RPC boundary (`rpc_agent.py` over `stdin`/`stdout` or MicroVM `vsock`) with **zero direct host filesystem access** in tools.
+- **Pluggable Isolation Drivers & Hardened Containers**: Supports hardened Docker containers (`--network=none`, `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, `pids_limit`, `memswap_limit`, non-root UID/GID `1000`, `tmpfs`, orphan cleanup), gVisor (`runsc`) / Kata Containers, a pluggable `MicroVMSandboxDriver` (`MicroVMTransport` for Firecracker / E2B / Modal / Fly), and an explicitly marked dev-only local process driver (`PROCESS_DEV_ONLY`) with scrubbed environments and `os.killpg` timeout kills. **Fail-closed by default** — Docker failures never silently fall back to host execution.
+- **Pre-Execution Policy Engine & Audit Trail (`/audit`)**: Evaluates every RPC before it enters the sandbox — blocking path traversal (`..`, absolute paths), `.env*` secret access (while allowing `.env.example`), `.git/hooks` & `.git/config` writes, oversized payloads, out-of-bounds timeouts, dangerous shell patterns, and exceeded RPC quotas. Records immutable `ALLOW`/`DENY` entries in memory and append-only `audit.jsonl`.
+- **Warm Pool, Never-Recycle Ephemerality & Secret-Filtered Workspace Sync**: `SandboxLifecycleManager` pre-boots clean sandboxes for sub-10ms session claims, runs background idle/max TTL reaping and crash orphan sweeping, and permanently destroys tainted sandboxes (never recycling across sessions). `WorkspaceSync` seeds repositories without secrets (`.env*`, `*.key`, `*.pem`, `.git/config`) and harvests validated diffs/artifacts before teardown.
+- **Remote Execution Gateway (`--serve` & `--remote`)**: Built-in FastAPI Control Plane server exposing REST + **Resumable SSE** (`?after_seq` / `Last-Event-ID`), optional Bearer-token authentication (`CLEANKODA_API_TOKEN`), masked secret fingerprints on `/health`, and a thin async `RemoteControlPlaneClient`.
+- **Multi-Provider LLM Support (LiteLLM)**: Switch seamlessly between **Mistral**, **OpenAI**, **Anthropic**, **Ollama**, **Google Gemini**, and custom OpenAI-compatible endpoints with automatic cold-start exponential backoff.
+- **Interactive TUI & Reactive Session State**: Rich terminal interface powered by `prompt-toolkit` with scrollable `conversation_area`, structured event rendering, and a reactive status bar showing activity state, model, live sandbox `IsolationLevel` (`hardened` vs. `⚠ DEV-ONLY PROCESS` vs. `✖ UNAVAILABLE (fail-closed)`), token usage (including cached tokens), and USD cost.
+- **Isolated Control Plane Storage**: Active memory (`memory.json`), conversation archives (`conversations/`), TDD plans (`plans/`), and RPC audit logs (`audit.jsonl`) are stored strictly outside the project workspace under `~/.local/share/cleankoda/projects/<slug>-<hash>/` (overridable via `CLEANKODA_STATE_DIR`).
+- **TDD Implementation Planning & HITL Execution (`/plan`, `/execute`, `/abort`)**: Create structured TDD plans and execute them step-by-step with atomic checkbox tracking (`- [ ]` -> `- [x]`) and Human-in-the-Loop review checkpoints (`REVIEWING_PLAN` and `REVIEWING_CODE`).
+- **Issue Tracking Integration (`/issue`)**: Bind active ITS tickets and user stories via MCP directly into the system prompt context.
+- **Secure Credentials Store (`/provider`)**: Provider API keys stored with `0o600` permissions in `~/.config/cleankoda/credentials.json`, isolated strictly within the Control Plane.
+
+---
 
 ## Tech Stack
 
-- **Python** (`>= 3.11`)
-- **[Prompt Toolkit](https://github.com/prompt-toolkit/python-prompt-toolkit)**: Terminal User Interface (TUI) layout, keybindings, and interactive modal dialogs.
-- **[Rich](https://github.com/Textualize/rich)**: Rich text formatting and terminal output styling.
-- **[LiteLLM](https://github.com/BerriAI/litellm)**: Multi-provider LLM integration (Mistral, OpenAI, Anthropic, Ollama, Google Gemini) and tool call streaming.
-- **[Docker SDK for Python](https://docker-py.readthedocs.io/)**: Isolated sandbox container lifecycle management and command execution environment.
+- **Python** (`>= 3.11`) & **[uv](https://docs.astral.sh/uv/)**
+- **[FastAPI](https://fastapi.tiangolo.com/)**, **[Uvicorn](https://www.uvicorn.org/)**, and **[HTTPX](https://www.python-httpx.org/)**: Remote Control Plane REST + Resumable SSE Gateway and async remote client.
+- **[LiteLLM](https://github.com/BerriAI/litellm)**: Multi-provider LLM streaming, tool calling, and token/cost tracking.
+- **[Docker SDK for Python](https://docker-py.readthedocs.io/)**: Hardened Docker, gVisor (`runsc`), and Kata Containers lifecycle management.
+- **[MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)**: Issue Tracking System tool bridge.
+- **[Prompt Toolkit](https://github.com/prompt-toolkit/python-prompt-toolkit)** & **[Rich](https://github.com/Textualize/rich)**: Terminal User Interface (TUI), modals, and styling.
+- **[Pydantic](https://docs.pydantic.dev/)**: Shared RPC protocol, event, audit, and lifecycle schemas.
 
 ---
 
@@ -35,68 +50,130 @@
 ### Prerequisites
 
 - **Python**: `>= 3.11`
-- **Package Manager**: [`uv`](https://github.com/astral-sh/uv) (recommended)
-- **API Key(s)**: An API key for your chosen provider (e.g. OpenAI, Anthropic, Mistral, Google Gemini) or a local [Ollama](https://ollama.com/) instance.
-- **Docker**: (Optional) Required if you want to run shell commands in an isolated Docker sandbox environment.
+- **Package Manager**: [`uv`](https://docs.astral.sh/uv)
+- **API Key(s)**: An API key for your chosen provider (OpenAI, Anthropic, Mistral, Google Gemini, OpenRouter) or a local [Ollama](https://ollama.com/) instance.
+- **Docker** *(recommended)*: Required for hardened air-gapped container / gVisor / Kata sandbox isolation.
 
-### Setup
-
-1. **Install the tool**:
-   Download the code of this repository and install the tool with the following `uv` command:
-   ```bash
-   uv tool install .
-   ```
-   Then cleankoda cli is installed in the folder `~/.local/bin` (Linux) and it can be used system wide. 
-
-### Usage
-
-#### Running the TUI Application
-
-To launch `cleankoda` with the interactive terminal interface, go to your project folder and run:
+### Installation
 
 ```bash
-cleankoda
+uv tool install .
 ```
 
-#### Headless Mode (Scripting & CI/CD)
+Optional — build the hardened local sandbox image (`cleankoda-sandbox:local`):
 
-`cleankoda` supports non-interactive execution, ideal for scripts, automated pipelines, or piping text:
-
-- **Positional Prompt Argument**:
-  ```bash
-  cleankoda "Explain the main function in src/cleankoda/tui.py"
-  ```
-
-- **Prompt Flag (`-p` / `--prompt`)**:
-  ```bash
-  cleankoda -p "Generate a unit test for memory.py"
-  ```
-
-- **Piped Standard Input**:
-  ```bash
-  cat src/cleankoda/tui.py | cleankoda "Review this file for potential bugs"
-  ```
-
-- **Force Execution Mode Flags**:
-  - `--headless`: Explicitly force non-interactive headless execution.
-  - `--tui`: Explicitly force interactive TUI mode.
+```bash
+docker build -f src/cleankoda/sandbox/dockerfiles/sandbox.Dockerfile \
+  -t cleankoda-sandbox:local src/cleankoda/sandbox/
+```
 
 ---
 
-### Slash Commands (Command Registry)
+## Usage
 
-`cleankoda` includes an extensible command registry. Slash commands work in both TUI mode and Headless mode:
+### 1. Interactive TUI Mode
 
-- **`/issue`**: View or select the active ticket/issue context from the Issue Tracking System.
-- **`/plan`** or **`/plan [goal]`**: Create a step-by-step TDD implementation plan for the active issue saved under `.cleankoda/plans/plan_<safe_title>_<id>.md`. Enters state `REVIEWING_PLAN` with interactive prompt for feedback/refinement.
-- **`/execute`** or **`/execute all`**: Execute open implementation plan tasks step-by-step with automatic checkbox updates (`- [x]`) and Human-in-the-Loop (HITL) review pauses (`REVIEWING_CODE`) at phase boundaries or after single steps displaying compact Git status and diff summaries.
-- **`/abort`**: Abort the active review state or execution loop. In `REVIEWING_PLAN`, discards the generated plan file. In `REVIEWING_CODE`, pauses execution while preserving completed task checkboxes (`[x]`).
-- **`/sandbox`** or **`/sandbox [off|image_name]`**: Open an interactive selection modal to configure the execution environment. 
-- **`/provider`** or **`/provider <name>`**: Open an interactive selection modal to switch LLM providers (Mistral, OpenAI, Anthropic, Ollama, Google Gemini) and prompt for API keys when required. Automatically switches the model to the primary default model for that provider.
-- **`/model`** or **`/model <name>`**: Open an interactive selection modal (filtered for the current provider) or set a specific model.
-- **`/temp`** or **`/temp <value>`**: View or adjust the LLM sampling temperature (e.g. `/temp 0.2`).
-- **`/cost`**: Display conversation token usage (`prompt_tokens`, `cached_tokens`, `completion_tokens`, `total_tokens`), total USD cost, and last-turn metadata computed directly from `.agents/memory.json`.
-- **`/resume`** or **`/resume [number|filename]`**: Restore a previously archived conversation from `.agents/conversations/`. Opens an interactive selection modal in TUI mode (or lists/loads by index, filename, or substring in headless mode), automatically archiving any active non-empty conversation first and refreshing `conversation_area` and the status bar.
-- **`/help`**: Display available commands and their descriptions.
-- **`/clear`**: Archive the current non-empty conversation to `.agents/conversations/YYYYMMDD_<topic-slug>.json`, clear `.agents/memory.json` (keeping only the system prompt), reset `conversation_area`, and reset displayed token/cost totals to zero.
-- **`/exit`** (aliases: `/quit`, `/q`): Exit the application.
+```bash
+cleankoda
+# or targeting a specific workspace
+cleankoda -ws /path/to/project
+```
+
+### 2. Local Headless Mode (Scripting & CI/CD)
+
+```bash
+# Positional prompt
+cleankoda "Explain the architecture in src/cleankoda/agent.py"
+
+# Explicit prompt flag
+cleankoda -p "Generate unit tests for control_plane/policy.py"
+
+# Piped stdin
+cat src/cleankoda/tui.py | cleankoda "Review this file for potential bugs"
+```
+
+### 3. Remote Control Plane Server & Thin Remote Client
+
+```bash
+# Terminal 1: Start the Control Plane Gateway (REST + Resumable SSE + Warm Pool)
+CLEANKODA_API_TOKEN=my-secret-token SANDBOX_BACKEND=auto uv run cleankoda --serve --host 127.0.0.1 --port 8000
+
+# Terminal 2: Submit a prompt to the remote Control Plane and stream live SSE output
+CLEANKODA_API_TOKEN=my-secret-token uv run cleankoda --remote http://127.0.0.1:8000 -p "Analyze the workspace"
+```
+
+See [docs/remote-execution.md](./docs/remote-execution.md) for the full REST & Resumable SSE API reference.
+
+---
+
+## Slash Commands
+
+Slash commands work in both TUI mode and Headless mode:
+
+- **`/issue`** `[show|clear|sync|<id_or_url>]`: View or select the active ticket/issue context via MCP.
+- **`/plan`** `[goal]`: Generate a TDD implementation plan saved in isolated Control Plane storage and enter `REVIEWING_PLAN`.
+- **`/execute`** `[all]`: Execute plan tasks step-by-step with automatic checkbox updates and HITL review checkpoints (`REVIEWING_CODE`) showing workspace diffs retrieved over RPC.
+- **`/abort`**: Discard the active plan during `REVIEWING_PLAN` or pause execution during `REVIEWING_CODE`.
+- **`/sandbox`** `[off|inspect|pool|image_name]`: Configure the sandbox image, inspect live isolation boundaries via `sys.inspect`, or display Warm Pool & TTL Reaper telemetry.
+- **`/audit`** `[limit]`: Display recent Control Plane Policy Engine `ALLOW`/`DENY` audit records.
+- **`/provider`** `[name]`: Switch LLM providers and manage API credentials securely.
+- **`/model`** `[name]`: Select an LLM model for the active provider.
+- **`/temp`** `[value]`: View or adjust LLM sampling temperature.
+- **`/cost`**: Display conversation token usage (`prompt_tokens`, `cached_tokens`, `completion_tokens`, `total_tokens`) and USD cost.
+- **`/resume`** `[number|filename]`: Restore an archived conversation from Control Plane storage.
+- **`/clear`**: Archive the current conversation, reset memory, and destroy any tainted ephemeral sandbox (never-recycle).
+- **`/help`**: Display available commands.
+- **`/exit`** (`aliases: /quit, /q`): Exit the application.
+
+---
+
+## Project Structure
+
+```text
+cleankoda/
+├── docs/                                # Architecture, security & remote-execution guides
+├── src/cleankoda/
+│   ├── shared/                          # Shared boundary contract (RPC schemas, events, models, limits)
+│   ├── control_plane/                   # Trusted Control Plane (policy, lifecycle, API, remote client)
+│   │   ├── api/app.py                   # FastAPI Gateway (REST + Resumable SSE, Bearer auth)
+│   │   ├── event_hub.py                 # Resumable TaskEventHub (Last-Event-ID replay)
+│   │   ├── policy.py                    # Pre-execution PolicyEngine & immutable AuditLog
+│   │   ├── remote_client.py             # Async HTTP + SSE client (--remote)
+│   │   ├── sandbox_manager.py           # Warm Pool, Never-Recycle, TTL Reaper & Orphan Sweeper
+│   │   ├── session.py                   # Isolated per-session SessionContext
+│   │   ├── storage.py                   # Isolated ControlPlaneStorage (~/.local/share/cleankoda)
+│   │   ├── task_runner.py               # Async remote task orchestrator (Claim -> Seed -> Run -> Harvest -> Destroy)
+│   │   └── workspace_sync.py            # Secret-filtered seeding & controlled diff/artifact harvesting
+│   ├── sandbox/                         # Boundary drivers & untrusted Data Plane runtime
+│   │   ├── dockerfiles/sandbox.Dockerfile  # Hardened non-root base image with immutable rpc_agent.py
+│   │   ├── drivers/                     # SandboxDriver ABC, Docker/gVisor/Kata, MicroVM, LocalProcess & factory
+│   │   ├── rpc_agent.py                 # Zero-dependency in-sandbox JSON-RPC daemon (stdin/stdout)
+│   │   ├── sandbox.py                   # Local CLI/TUI sandbox facade & policy-gated execute_rpc()
+│   │   └── ...
+│   ├── tools/                           # Thin Control Plane RPC proxy tools (zero direct host FS I/O)
+│   ├── commands/                        # Slash command registry & handlers (/plan, /execute, /audit, /sandbox, ...)
+│   ├── llm/                             # LiteLLM streaming service, provider catalog & 0o600 CredentialsStore
+│   ├── its/                             # Issue Tracking System abstraction & Trello client
+│   ├── memory/                          # Conversation memory, token/cost tracking & JSON persistence
+│   ├── plans/                           # Atomic TDD Markdown PlanManager
+│   ├── agent.py                         # ReAct Agent orchestrator (run_events() & run())
+│   ├── config.py                        # AppConfig (~/.config/cleankoda/config.json)
+│   ├── prompts.py                       # System, planning & execution prompts
+│   ├── state.py                         # Observable per-session SessionState & allowed command guards
+│   ├── tui.py                           # Interactive prompt-toolkit TUI
+│   └── main.py                          # CLI entrypoint (--tui, --headless, --serve, --remote)
+├── tests/                               # unit, security-boundary, lifecycle, and API/SSE tests
+└── pyproject.toml                       # Dependencies & pyrefly configuration
+```
+
+---
+
+## Development & Verification
+
+```bash
+# Run full test suite (209 unit, security-boundary, lifecycle, and API/SSE tests)
+uv run pytest
+
+# Run static type analysis
+uv run pyrefly check src
+```
