@@ -12,7 +12,10 @@ from cleankoda.sandbox.config import (
 from cleankoda.sandbox.drivers import (
     DockerSandboxDriver,
     LocalProcessSandboxDriver,
+    MicroVMSandboxDriver,
+    MicroVMTransport,
     SandboxDriver,
+    select_sandbox_driver,
 )
 from cleankoda.sandbox.docker_env import DockerEnvironment
 from cleankoda.sandbox.host_env import HostEnvironment
@@ -27,10 +30,13 @@ __all__ = [
     "ExecutionEnvironment",
     "HostEnvironment",
     "LocalProcessSandboxDriver",
+    "MicroVMSandboxDriver",
+    "MicroVMTransport",
     "Sandbox",
     "SandboxDriver",
     "SandboxImageOption",
     "UnavailableEnvironment",
     "get_sandbox_image",
     "get_standbox_image",
+    "select_sandbox_driver",
 ]

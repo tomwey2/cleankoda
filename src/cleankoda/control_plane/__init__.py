@@ -1,4 +1,4 @@
-"""Trusted Control Plane components (Policy, Lifecycle, Event Hub, Session, Sync, Storage)."""
+"""Trusted Control Plane core components (Policy, Lifecycle, Event Hub, Session, Sync, Client)."""
 
 from cleankoda.control_plane.event_hub import TaskEventHub
 from cleankoda.control_plane.policy import (
@@ -7,6 +7,7 @@ from cleankoda.control_plane.policy import (
     PolicyEngine,
     PolicyViolationError,
 )
+from cleankoda.control_plane.remote_client import RemoteControlPlaneClient
 from cleankoda.control_plane.sandbox_manager import (
     SandboxLifecycleManager,
     SandboxManagerConfig,
@@ -30,6 +31,7 @@ __all__ = [
     "PolicyConfig",
     "PolicyEngine",
     "PolicyViolationError",
+    "RemoteControlPlaneClient",
     "SandboxLifecycleManager",
     "SandboxManagerConfig",
     "SessionContext",

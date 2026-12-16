@@ -1,16 +1,26 @@
+"""CLI entrypoint supporting TUI, Headless, Remote Client (--remote), and Control Plane (--serve)."""
+
 import argparse
 import asyncio
-import sys
+import os
 from pathlib import Path
+import sys
+
+import uvicorn
 
 from cleankoda.agent import Agent
 from cleankoda.commands import CommandContext, registry
 from cleankoda.config import config
-from cleankoda.control_plane import SessionContext
+from cleankoda.control_plane import (
+    RemoteControlPlaneClient,
+    SessionContext,
+)
+from cleankoda.control_plane.api import create_control_plane_app
 from cleankoda.prompts import SYSTEM_PROMPT
+from cleankoda.shared.events import AgentEventType
 from cleankoda.state import SessionState, get_session_state
+from cleankoda.tools import Bash, Glob, ListDir, ReadFile, WriteFile
 from cleankoda.tui import run_tui
-from cleankoda.tools import Glob, ReadFile, WriteFile, ListDir, Bash
 
 
 def set_workspace(workspace: Path) -> None:
@@ -38,8 +48,8 @@ async def _run_headless_agent(
             print(chunk, end="", flush=True)
         print()
         return 0
-    except Exception as e:
-        print(f"Error running agent: {e}", file=sys.stderr)
+    except Exception as exc:
+        print(f"Error running agent: {exc}", file=sys.stderr)
         return 1
 
 
@@ -47,12 +57,8 @@ def run_headless(
     agent: Agent,
     prompt_text: str,
 ) -> int:
-    """Execute the prompt in headless mode without TUI.
-
-    Returns exit code 0 on success, or 1 on failure.
-    """
+    """Execute the prompt in headless mode without TUI."""
     try:
-        # Slash-Command Check
         if prompt_text.startswith("/"):
             ctx = CommandContext(memory=agent.memory, agent=agent)
 
@@ -72,16 +78,72 @@ def run_headless(
             agent.sandbox.stop()
 
 
+def run_server(host: str = "127.0.0.1", port: int = 8000) -> None:
+    """Start the FastAPI Control Plane Gateway for remote task execution."""
+    app = create_control_plane_app()
+    uvicorn.run(app, host=host, port=port)
+
+
+async def _run_remote_async(base_url: str, prompt_text: str) -> int:
+    api_token = os.getenv("CLEANKODA_API_TOKEN")
+    client = RemoteControlPlaneClient(base_url=base_url, api_token=api_token)
+    try:
+        submitted = await client.submit_task(prompt=prompt_text)
+        task_id = str(submitted["task_id"])
+        print(f"▶ Submitted remote task {task_id}", file=sys.stderr)
+
+        async for event in client.stream_task_events(task_id=task_id):
+            if event.event_type == AgentEventType.AGENT_THOUGHT:
+                print(str(event.data.get("delta", "")), end="", flush=True)
+            elif event.event_type == AgentEventType.TOOL_CALL_STARTED:
+                print(f"\n⚙ {event.data.get('display', '')}", file=sys.stderr)
+            elif event.event_type == AgentEventType.POLICY_DENIED:
+                print(f"\n✖ Policy DENY: {event.data.get('reason', '')}", file=sys.stderr)
+            elif event.event_type == AgentEventType.ARTIFACT_HARVESTED:
+                print(
+                    f"\n✓ Harvested artifacts: {event.data.get('files_count', 0)} file(s)",
+                    file=sys.stderr,
+                )
+            elif event.event_type == AgentEventType.TASK_FAILED:
+                print(f"\nError: {event.data.get('error', 'Task failed')}", file=sys.stderr)
+                return 1
+        print()
+        return 0
+    except Exception as exc:
+        print(f"Error communicating with remote Control Plane ({base_url}): {exc}", file=sys.stderr)
+        return 1
+
+
+def run_remote(base_url: str, prompt_text: str) -> int:
+    """Submit a prompt to a remote Control Plane Gateway and stream SSE output."""
+    return asyncio.run(_run_remote_async(base_url, prompt_text))
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="cleankoda CLI")
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--tui", action="store_true", help="Force TUI mode")
     mode_group.add_argument("--headless", action="store_true", help="Force headless mode")
-    parser.add_argument("prompt_pos", nargs="*", help="Optionaler Prompt (Headless)")
-    parser.add_argument("-p", "--prompt", help="Prompt für den Headless-Modus")
+    mode_group.add_argument(
+        "--serve",
+        action="store_true",
+        help="Start the Control Plane HTTP + Resumable SSE Gateway",
+    )
+    parser.add_argument("--host", default="127.0.0.1", help="Host interface for --serve")
+    parser.add_argument("--port", type=int, default=8000, help="Port for --serve")
+    parser.add_argument(
+        "--remote",
+        help="Connect to a remote Control Plane Gateway URL (e.g., http://localhost:8000)",
+    )
+    parser.add_argument("prompt_pos", nargs="*", help="Optional prompt (headless or remote mode)")
+    parser.add_argument("-p", "--prompt", help="Prompt for headless or remote mode")
     parser.add_argument("-ws", "--workspace", type=Path, help="Set workspace directory")
 
     args = parser.parse_args(argv)
+
+    if args.serve:
+        run_server(host=args.host, port=args.port)
+        return
 
     prompt_parts = args.prompt_pos if args.prompt_pos else []
     pos_prompt = " ".join(prompt_parts).strip() if prompt_parts else None
@@ -98,6 +160,15 @@ def main(argv: list[str] | None = None) -> None:
         final_prompt = f"{prompt}\n\n{piped_input}"
     else:
         final_prompt = prompt or piped_input
+
+    if args.remote:
+        if not final_prompt:
+            print("Error: Remote mode requires a prompt argument or piped standard input.", file=sys.stderr)
+            sys.exit(1)
+        code = run_remote(args.remote, final_prompt)
+        if code != 0:
+            sys.exit(code)
+        return
 
     if args.workspace:
         ws_path = args.workspace.expanduser().resolve()

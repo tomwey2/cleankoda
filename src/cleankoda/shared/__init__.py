@@ -44,6 +44,8 @@ from cleankoda.shared.models import (
     SandboxState,
     SandboxSummary,
     SeedReport,
+    TaskSnapshot,
+    TaskStatus,
 )
 from cleankoda.shared.protocol import RpcMethod, RpcRequest, RpcResponse
 
@@ -93,4 +95,6 @@ __all__ = [
     "SandboxState",
     "SandboxSummary",
     "SeedReport",
+    "TaskSnapshot",
+    "TaskStatus",
 ]

@@ -168,3 +168,38 @@ class HarvestResult(BaseModel):
     files: dict[str, HarvestedFile] = Field(default_factory=dict)
     unified_diff: str = ""
     skipped_paths: list[str] = Field(default_factory=list)
+
+
+class TaskStatus(str, Enum):
+    """Execution status of an asynchronous Control Plane agent task."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class TaskSnapshot(BaseModel):
+    """Authoritative Control Plane state snapshot for a submitted agent task."""
+
+    task_id: str
+    status: TaskStatus = TaskStatus.QUEUED
+    prompt: str
+    sandbox_id: str | None = None
+    sandbox_boot_mode: BootMode | None = None
+    sandbox_provision_ms: float = 0.0
+    sandbox_destroyed: bool = False
+    model: str = ""
+    isolation_level: IsolationLevel | None = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    output_text: str = ""
+    harvested_files: dict[str, HarvestedFile] = Field(default_factory=dict)
+    added_files: list[str] = Field(default_factory=list)
+    modified_files: list[str] = Field(default_factory=list)
+    deleted_files: list[str] = Field(default_factory=list)
+    unified_diff: str = ""
+    error: str | None = None
+    events_count: int = 0

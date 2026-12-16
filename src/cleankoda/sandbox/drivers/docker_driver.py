@@ -37,12 +37,16 @@ class DockerSandboxDriver(SandboxDriver):
         self,
         docker_client: Any | None = None,
         docker_binary: str = "docker",
+        runtime: str | None = None,
     ) -> None:
         self._client: Any | None = docker_client
         self._docker_binary: str = docker_binary
+        self._runtime: str | None = runtime
 
     @property
     def isolation_level(self) -> IsolationLevel:
+        if self._runtime:
+            return IsolationLevel.GVISOR_KATA
         return IsolationLevel.HARDENED_DOCKER
 
     def _get_client(self) -> Any:
@@ -98,7 +102,7 @@ class DockerSandboxDriver(SandboxDriver):
             SANDBOX_ID_LABEL_KEY: sandbox_id,
         }
 
-        return {
+        run_kwargs: dict[str, Any] = {
             "image": spec.image_id,
             "command": ["sleep", "infinity"],
             "detach": True,
@@ -118,6 +122,9 @@ class DockerSandboxDriver(SandboxDriver):
             "environment": environment,
             "labels": labels,
         }
+        if self._runtime:
+            run_kwargs["runtime"] = self._runtime
+        return run_kwargs
 
     def _provision_sync(self, sandbox_id: str, spec: SandboxSpec) -> str:
         client = self._get_client()
@@ -131,9 +138,10 @@ class DockerSandboxDriver(SandboxDriver):
     async def provision(self, spec: SandboxSpec) -> SandboxHandle:
         sandbox_id = f"sbx-{uuid4().hex[:10]}"
         container_id = await asyncio.to_thread(self._provision_sync, sandbox_id, spec)
+        backend_name = f"docker:{self._runtime}" if self._runtime else "docker"
         return SandboxHandle(
             sandbox_id=sandbox_id,
-            backend="docker",
+            backend=backend_name,
             isolation_level=self.isolation_level,
             state=SandboxState.ASSIGNED,
             image_id=spec.image_id,
