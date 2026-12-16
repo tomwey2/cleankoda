@@ -119,8 +119,9 @@ async def cmd_sandbox(args: list[str], ctx: CommandContext) -> CommandResult:
             ctx.app.invalidate()
 
         msg = await sandbox.switch_runner(True, target)
-        config.sandbox = target
-        config.save()
+        if sandbox.is_available:
+            config.sandbox = target
+            config.save()
 
     if ctx.app:
         ctx.app.invalidate()

@@ -1,12 +1,31 @@
+"""Dev-only local host execution environment with scrubbed env and process-group kills."""
+
 import asyncio
 import os
 from pathlib import Path
-from typing import Any, Dict
+import signal
+from typing import Any
 
 from cleankoda.sandbox.base_env import ExecutionEnvironment
+from cleankoda.shared.limits import MAX_OUTPUT_BYTES, SAFE_LOCAL_ENV_ALLOWLIST
+from cleankoda.shared.models import IsolationLevel
+
+
+def _scrubbed_host_env(workspace_path: Path) -> dict[str, str]:
+    """Return a scrubbed environment containing zero Control Plane secrets."""
+    env: dict[str, str] = {}
+    for key in SAFE_LOCAL_ENV_ALLOWLIST:
+        val = os.environ.get(key)
+        if val is not None:
+            env[key] = val
+    env.setdefault("TERM", "dumb")
+    env["CI"] = "true"
+    env["HOME"] = str(workspace_path)
+    return env
+
 
 class HostEnvironment(ExecutionEnvironment):
-    """Null-Object Implementation: Executes commands directly on the host system in the workspace."""
+    """Dev-only local subprocess runner (explicitly PROCESS_DEV_ONLY, scrubbed environment)."""
 
     def __init__(
         self,
@@ -15,15 +34,22 @@ class HostEnvironment(ExecutionEnvironment):
     ) -> None:
         super().__init__("host", workspace_path, max_output_chars)
 
-    async def run(self, command: str, timeout: int = 30) -> Dict[str, Any]:
-        """Executes a command asynchronously as a subprocess on the host."""
+    @property
+    def isolation_level(self) -> IsolationLevel:
+        return IsolationLevel.PROCESS_DEV_ONLY
+
+    async def run(self, command: str, timeout: int = 30) -> dict[str, Any]:
+        """Execute a command asynchronously as a scrubbed subprocess in its own process group."""
+        process: asyncio.subprocess.Process | None = None
         try:
             process = await asyncio.create_subprocess_shell(
                 command,
                 cwd=str(self.workspace_path),
+                env=_scrubbed_host_env(self.workspace_path),
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,  # stderr in stdout mergen
+                stderr=asyncio.subprocess.STDOUT,
                 executable="/bin/bash" if os.name != "nt" else None,
+                start_new_session=True,
             )
 
             stdout_bytes, _ = await asyncio.wait_for(
@@ -31,6 +57,8 @@ class HostEnvironment(ExecutionEnvironment):
                 timeout=float(timeout),
             )
             exit_code = process.returncode or 0
+            if len(stdout_bytes) > MAX_OUTPUT_BYTES:
+                stdout_bytes = stdout_bytes[:MAX_OUTPUT_BYTES]
             output_text = stdout_bytes.decode("utf-8", errors="replace").strip()
             output_text = self._truncate_output(output_text)
 
@@ -41,10 +69,24 @@ class HostEnvironment(ExecutionEnvironment):
             }
 
         except asyncio.TimeoutError:
-            try:
-                process.kill()
-            except (ProcessLookupError, UnboundLocalError):
-                pass
+            if process is not None and process.pid is not None:
+                if hasattr(os, "killpg"):
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        try:
+                            process.kill()
+                        except ProcessLookupError:
+                            pass
+                else:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=2.0)
+                except asyncio.TimeoutError:
+                    pass
             return {
                 "success": False,
                 "exit_code": 124,
@@ -54,5 +96,5 @@ class HostEnvironment(ExecutionEnvironment):
             return {
                 "success": False,
                 "exit_code": -1,
-                "output": f"Host execution error: {str(exc)}",
+                "output": f"Host execution error: {exc}",
             }
