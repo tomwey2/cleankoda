@@ -1,11 +1,13 @@
+import inspect
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from cleankoda.agent import Agent
 from cleankoda.commands.command_registry import CommandContext, CommandResult, registry
 from cleankoda.control_plane.storage import ControlPlaneStorage
 from cleankoda.prompts import USER_PROMPT_PLAN
+from cleankoda.shared.events import AgentEventType
 from cleankoda.state import (
     ActiveIssueContext,
     AgentActivity,
@@ -46,19 +48,26 @@ def is_tool_call_display(chunk: str, registry_inst: ToolRegistry) -> bool:
     return False
 
 
+def _append_tui_text(tui: Any, text: str) -> None:
+    """Append text to a TUI instance (using append_conversation when available)."""
+    append_fn = getattr(tui, "append_conversation", None)
+    if callable(append_fn) and type(tui).__name__ == "TUI":
+        append_fn(text)
+        return
+    tui.conversation_area.text += text
+    tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
+    app = getattr(tui, "app", None)
+    if app:
+        app.invalidate()
+
+
 async def create_plan_with_tui(
     tui: "TUI",
     agent: Agent,
     active_issue: ActiveIssueContext | None,
     goal_arg: str,
 ) -> list[str]:
-  """Executes the agent in TUI mode, streams tool calls to the UI,
-
-  and collects ONLY the final plan text (discarding intermediate reasoning
-  before tools).
-  """
-  app = getattr(tui, "app", None)
-  final_plan_chunks: list[str] = []
+  """Execute the agent in TUI mode, render structured tool events, and collect the final plan."""
   current_turn_chunks: list[str] = []
 
   target_desc = (
@@ -70,41 +79,52 @@ async def create_plan_with_tui(
       f"> /plan {goal_arg}\n\n  [Planer] Generating implementation plan for"
       f" {target_desc}...\n"
   )
-  tui.conversation_area.text += f"\n\n{user_msg}"
-  tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
-  if app:
-    app.invalidate()
+  _append_tui_text(tui, f"\n\n{user_msg}")
 
   cancel_ev = getattr(tui, "cancel_event", None)
 
-  async for chunk in agent.run(cancel_event=cancel_ev):
-    if is_tool_call_display(chunk, agent.tool_registry):
-      # Tool wird ausgeführt: Vorherige Ankündigungs-Texte verwerfen!
-      current_turn_chunks.clear()
+  if inspect.isasyncgenfunction(getattr(agent, "run_events", None)):
+    async for event in agent.run_events(cancel_event=cancel_ev):
+      if event.event_type == AgentEventType.TOOL_CALL_STARTED:
+        current_turn_chunks.clear()
+        display = str(event.data.get("display", "")).strip()
+        _append_tui_text(tui, f"  ⚙ [Tool] {display}\n")
+      elif event.event_type == AgentEventType.POLICY_DENIED:
+        reason = str(event.data.get("reason", "Policy denied"))
+        _append_tui_text(tui, f"  ✖ [Policy DENY] {reason}\n")
+      elif event.event_type == AgentEventType.AGENT_THOUGHT:
+        delta = str(event.data.get("delta", ""))
+        if delta:
+          current_turn_chunks.append(delta)
+  else:
+    async for chunk in agent.run(cancel_event=cancel_ev):
+      if is_tool_call_display(chunk, agent.tool_registry):
+        current_turn_chunks.clear()
+        _append_tui_text(tui, f"  ⚙ [Tool] {chunk.strip()}\n")
+      else:
+        current_turn_chunks.append(chunk)
 
-      tool_line = f"  ⚙ [Tool] {chunk.strip()}\n"
-      tui.conversation_area.text += tool_line
-      tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
-      if app:
-        app.invalidate()
-    else:
-      # Text sammeln, der nach/ohne Tools generiert wird
-      current_turn_chunks.append(chunk)
-
-  # Was nach allen Tool-Ausführungen übrig bleibt, ist der eigentliche Plan
-  final_plan_chunks = current_turn_chunks
-  return final_plan_chunks
+  return current_turn_chunks
 
 
 async def create_plan_headless(agent: Agent) -> list[str]:
-  """Executes the agent in headless mode and collects only the final plan output."""
+  """Execute the agent in headless mode and collect only the final plan output."""
   current_turn_chunks: list[str] = []
 
-  async for chunk in agent.run():
-    if is_tool_call_display(chunk, agent.tool_registry):
-      current_turn_chunks.clear()
-    else:
-      current_turn_chunks.append(chunk)
+  if inspect.isasyncgenfunction(getattr(agent, "run_events", None)):
+    async for event in agent.run_events():
+      if event.event_type == AgentEventType.TOOL_CALL_STARTED:
+        current_turn_chunks.clear()
+      elif event.event_type == AgentEventType.AGENT_THOUGHT:
+        delta = str(event.data.get("delta", ""))
+        if delta:
+          current_turn_chunks.append(delta)
+  else:
+    async for chunk in agent.run():
+      if is_tool_call_display(chunk, agent.tool_registry):
+        current_turn_chunks.clear()
+      else:
+        current_turn_chunks.append(chunk)
 
   return current_turn_chunks
 

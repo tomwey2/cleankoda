@@ -6,14 +6,11 @@ from pathlib import Path
 from cleankoda.agent import Agent
 from cleankoda.commands import CommandContext, registry
 from cleankoda.config import config
-from cleankoda.control_plane import AuditLog, ControlPlaneStorage
-from cleankoda.memory import MemoryInFile
-from cleankoda.sandbox import Sandbox
-from cleankoda.sandbox.config import DEFAULT_IMAGE
+from cleankoda.control_plane import SessionContext
+from cleankoda.prompts import SYSTEM_PROMPT
 from cleankoda.state import SessionState, get_session_state
 from cleankoda.tui import run_tui
 from cleankoda.tools import Glob, ReadFile, WriteFile, ListDir, Bash
-from cleankoda.prompts import SYSTEM_PROMPT
 
 
 def set_workspace(workspace: Path) -> None:
@@ -111,15 +108,15 @@ def main(argv: list[str] | None = None) -> None:
     else:
         set_workspace(Path.cwd())
 
-    storage = ControlPlaneStorage.for_workspace(config.workspace)
-
-    sandbox = Sandbox(
+    session_ctx = SessionContext.create(
         workspace=config.workspace,
-        default_image_id=config.sandbox if config.sandbox else DEFAULT_IMAGE,
-        audit_log=AuditLog(log_file=storage.audit_log_file),
+        app_config=config,
+        session_state=get_session_state(),
+        system_prompt=SYSTEM_PROMPT,
     )
 
-    memory = MemoryInFile(file=storage.memory_file, system_prompt=SYSTEM_PROMPT)
+    sandbox = session_ctx.sandbox
+    memory = session_ctx.memory
 
     agent = Agent(
         memory=memory,
@@ -131,6 +128,8 @@ def main(argv: list[str] | None = None) -> None:
             ListDir(sandbox=sandbox),
         ],
         sandbox=sandbox,
+        session_state=session_ctx.session_state,
+        app_config=session_ctx.app_config,
     )
 
     if args.headless or final_prompt is not None:

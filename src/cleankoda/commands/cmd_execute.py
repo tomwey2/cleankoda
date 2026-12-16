@@ -1,14 +1,16 @@
 """Slash-command handler for /execute running plan tasks step-by-step with HITL review checkpoints."""
 
+import inspect
 from pathlib import Path
 import re
 from typing import Any
 
-from cleankoda.commands.cmd_plan import is_tool_call_display, sanitize_filename
+from cleankoda.commands.cmd_plan import _append_tui_text, is_tool_call_display, sanitize_filename
 from cleankoda.commands.command_registry import CommandContext, CommandResult, registry
 from cleankoda.control_plane.storage import ControlPlaneStorage
 from cleankoda.plans.manager import PlanManager, PlanTask
 from cleankoda.prompts import USER_PROMPT_EXECUTE
+from cleankoda.shared.events import AgentEventType
 from cleankoda.shared.protocol import RpcMethod
 from cleankoda.state import (
     AgentActivity,
@@ -192,17 +194,27 @@ async def cmd_execute(args: list[str], ctx: CommandContext) -> CommandResult:
 
             if ctx.agent:
                 cancel_ev = getattr(tui, "cancel_event", None) if tui else None
-                async for chunk in ctx.agent.run(cancel_event=cancel_ev):
-                    if tui:
-                        if is_tool_call_display(chunk, ctx.agent.tool_registry):
-                            tool_line = f"  ⚙ [Tool] {chunk.strip()}\n"
-                            tui.conversation_area.text += tool_line
-                        else:
-                            indented_chunk = chunk.replace("\n", "\n  ")
-                            tui.conversation_area.text += indented_chunk
-                        tui.conversation_area.buffer.cursor_position = len(tui.conversation_area.text)
-                        if app:
-                            app.invalidate()
+                if inspect.isasyncgenfunction(getattr(ctx.agent, "run_events", None)):
+                    async for event in ctx.agent.run_events(cancel_event=cancel_ev):
+                        if not tui:
+                            continue
+                        if event.event_type == AgentEventType.TOOL_CALL_STARTED:
+                            display = str(event.data.get("display", "")).strip()
+                            _append_tui_text(tui, f"  ⚙ [Tool] {display}\n")
+                        elif event.event_type == AgentEventType.POLICY_DENIED:
+                            reason = str(event.data.get("reason", "Policy denied"))
+                            _append_tui_text(tui, f"  ✖ [Policy DENY] {reason}\n")
+                        elif event.event_type == AgentEventType.AGENT_THOUGHT:
+                            delta = str(event.data.get("delta", ""))
+                            if delta:
+                                _append_tui_text(tui, delta.replace("\n", "\n  "))
+                else:
+                    async for chunk in ctx.agent.run(cancel_event=cancel_ev):
+                        if tui:
+                            if is_tool_call_display(chunk, ctx.agent.tool_registry):
+                                _append_tui_text(tui, f"  ⚙ [Tool] {chunk.strip()}\n")
+                            else:
+                                _append_tui_text(tui, chunk.replace("\n", "\n  "))
 
             plan_mgr.mark_task_completed(next_task)
             tasks_executed += 1

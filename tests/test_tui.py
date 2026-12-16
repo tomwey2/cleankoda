@@ -11,7 +11,7 @@ from prompt_toolkit.document import Document
 from cleankoda.agent import Agent
 from cleankoda.commands import CommandContext, registry
 from cleankoda.memory import Memory, MemoryInFile
-from cleankoda.sandbox import Sandbox
+from cleankoda.sandbox import Sandbox, UnavailableEnvironment
 from cleankoda.state import clear_status, get_session_state, set_status
 from cleankoda.tools import Bash, ListDir, ReadFile, WriteFile
 from cleankoda.tui import ChatLexer, SlashCommandCompleter, TUI, TUI_STYLE
@@ -324,6 +324,20 @@ class TestTUIStatusManager(unittest.TestCase):
             self.assertNotIn("> Inspect agent.py", tui.conversation_area.text)
             self.assertNotIn("Everything looks clean.", tui.conversation_area.text)
             self.assertIn("cleankoda v", tui.conversation_area.text)
+
+
+class TestTUIIsolationStatus(unittest.TestCase):
+
+    def test_status_line_displays_dev_only_and_fail_closed_states(self):
+        memory = Memory(system_prompt="Test")
+        sb = Sandbox(default_image_id=None, workspace=Path.cwd())
+        agent = Agent(memory=memory, tools=[], sandbox=sb)
+        tui = TUI(agent)
+
+        self.assertIn("DEV-ONLY PROCESS", tui._get_status_line_1())
+
+        sb.current_env = UnavailableEnvironment(Path.cwd(), reason="Docker offline")
+        self.assertIn("UNAVAILABLE (fail-closed)", tui._get_status_line_1())
 
 
 if __name__ == "__main__":

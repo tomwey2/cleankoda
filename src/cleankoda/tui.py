@@ -17,6 +17,8 @@ from prompt_toolkit.widgets import Frame, TextArea
 from cleankoda.agent import Agent
 from cleankoda.commands import CommandContext, registry
 from cleankoda.config import config, get_version
+from cleankoda.shared.events import AgentEvent, AgentEventType
+from cleankoda.shared.models import IsolationLevel
 from cleankoda.state import (
     AgentActivity,
     SessionState,
@@ -376,10 +378,24 @@ class TUI:
             self._cancel_event = asyncio.Event()
         return self._cancel_event
 
+    def _format_sandbox_status(self) -> str:
+        """Format the active sandbox and its real isolation level for the status bar."""
+        sandbox = self.agent.sandbox
+        if not sandbox.is_available:
+            return "✖ UNAVAILABLE (fail-closed)"
+
+        level = sandbox.isolation_level
+        sb_image = sandbox.get_sandbox_image()
+        if level == IsolationLevel.PROCESS_DEV_ONLY or not sb_image or sb_image.id == "host":
+            return "⚠ DEV-ONLY PROCESS"
+        if level == IsolationLevel.HARDENED_DOCKER:
+            return f"{sb_image.name} · hardened"
+        return f"{sb_image.name} · {level.value}"
+
     def _get_status_line_1(self) -> str:
-        sb_image = self.agent.sandbox.get_sandbox_image()
-        sb_status = sb_image.name if sb_image and sb_image.id != "host" else "no Sandbox"
-        state = get_session_state()
+        sb_status = self._format_sandbox_status()
+        state = self.agent.session_state
+        active_cfg = self.agent.app_config
         usage = self.agent.memory.get_usage_summary()
         tokens_display = (
             f"{usage.total_tokens:,} ({usage.cached_tokens:,} cached)"
@@ -387,10 +403,34 @@ class TUI:
             else f"{usage.total_tokens:,}"
         )
         return (
-            f"State: [{state.activity.value}] | Model: [{config.model}] | "
+            f"State: [{state.activity.value}] | Model: [{active_cfg.model}] | "
             f"Sandbox: [{sb_status}] | Tokens: [{tokens_display}] | "
             f"Cost: [{usage.format_cost()}]"
         )
+
+    def append_conversation(self, text: str) -> None:
+        """Append text to the conversation area, scroll to bottom, and invalidate the UI."""
+        self.conversation_area.text += text
+        self.conversation_area.buffer.cursor_position = len(self.conversation_area.text)
+        if hasattr(self, "app") and self.app:
+            self.app.invalidate()
+
+    def render_agent_event(self, event: AgentEvent) -> None:
+        """Render a structured Control Plane AgentEvent into the TUI conversation area."""
+        if event.event_type == AgentEventType.AGENT_THOUGHT:
+            delta = str(event.data.get("delta", ""))
+            if delta:
+                self.append_conversation(delta.replace("\n", "\n  "))
+        elif event.event_type == AgentEventType.TOOL_CALL_STARTED:
+            display = str(event.data.get("display", ""))
+            if display:
+                self.append_conversation(f"{display}\n  ")
+        elif event.event_type == AgentEventType.POLICY_DENIED:
+            reason = str(event.data.get("reason", "Policy denied"))
+            self.append_conversation(f"[red]✖ Policy DENY: {reason}[/red]\n  ")
+        elif event.event_type == AgentEventType.TASK_CANCELLED:
+            msg = str(event.data.get("message", "Agent execution cancelled."))
+            self.append_conversation(f"[yellow]{msg}[/yellow]\n  ")
 
     def _get_status_line_2(self) -> str:
         state = get_session_state()
@@ -573,13 +613,10 @@ class TUI:
             set_activity(AgentActivity.CODING, "Applying feedback")
 
         try:
-            async for chunk in self.agent.run(
+            async for event in self.agent.run_events(
                 cancel_event=self.cancel_event,
             ):
-                indented_chunk = chunk.replace("\n", "\n  ")
-                self.conversation_area.text += indented_chunk
-                self.conversation_area.buffer.cursor_position = len(self.conversation_area.text)
-                self.app.invalidate()
+                self.render_agent_event(event)
         finally:
             if current_act == AgentActivity.REVIEWING_PLAN:
                 set_activity(AgentActivity.REVIEWING_PLAN, "Plan ready for review")

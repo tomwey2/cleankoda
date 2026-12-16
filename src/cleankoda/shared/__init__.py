@@ -1,5 +1,6 @@
 """Shared boundary contracts, models, and trust-boundary limits."""
 
+from cleankoda.shared.events import AgentEvent, AgentEventType
 from cleankoda.shared.limits import (
     DEFAULT_CPU_LIMIT,
     DEFAULT_IDLE_TTL_S,
@@ -47,6 +48,8 @@ from cleankoda.shared.models import (
 from cleankoda.shared.protocol import RpcMethod, RpcRequest, RpcResponse
 
 __all__ = [
+    "AgentEvent",
+    "AgentEventType",
     "AuditDecision",
     "AuditEntry",
     "BootMode",
